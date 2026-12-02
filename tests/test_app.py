@@ -39,6 +39,10 @@ def test_app_texts():
     # #28 — 길은 % 대신 카드 세 개, 러닝은 '몇 분' → 추천 세 개('이런 분께')
     assert "data-detour" not in js and 'data-opt="' in js
     assert all(t in js for t in ("추천 경로", "빠른 길", "사람 많은 길 우선", "몇 분 달릴 거예요?", "분께 —", "코스 전체 보기"))
+    # #43 — 러닝 길찾기(출발 · 도착 → 달리기 좋은 길)가 먼저, 추천 코스는 그 아래. 피할 구간은 가중치 없이 0/1(차 다니는 길 · 해 진 뒤 사람 드묾)
+    assert all(t in js for t in ("어디서 달릴까요?", "추천 러닝 길", "차 없는 길 우선", "왕복으로 달리기", "run_route_options", "runBad"))
+    # #42 — 출발 · 도착은 고르기 창으로(누르는 순서로 정하지 않음)
+    assert all(t in js for t in ("여기서 출발", "여기로 도착", "askPoint", "data-want")) and "도착지를 바꿨어요" not in js
     # #30 — 지금 코스는 예시, 운영은 주민 추천 → 담당자 직접 확인(시연판은 보내지 않음)
     assert all(t in js for t in ("시연용 예시", "내가 아는 길 추천하기", "담당자가 직접 확인", "보내지지 않아요", "run_suggest"))
     # #31 — 설치형 웹앱 · 아래 탭 · 첫 실행 안내 · 첫 화면 바로가기 · 우리 집(이 휴대폰에만)
@@ -93,6 +97,8 @@ def test_data_shapes(built):
     assert dec(d["trail"], "u1").size == m and dec(d["acc_edge"], "u1").size == m
     assert dec(d["giant"], "u1").sum() > 0.9 * n
     assert M["route_options"]["fast"] == 0 and M["route_options"]["rec"] < M["route_options"]["people"]
+    ro = M["run_route_options"]                                              # #43 러닝 길찾기 카드
+    assert ro["fast"] == 0 and 0 < ro["rec"] < ro["carfree"]
     assert M["run_pick"]["n"] == 3 and M["run_pick"]["default"] in M["run_pick"]["minutes"]
     sun = M["sun"]
     assert len(sun["rise"]) in (365, 366) and all(300 < r < 480 and 1000 < s < 1220 for r, s in zip(sun["rise"], sun["set"]))
@@ -104,6 +110,10 @@ def test_data_shapes(built):
     assert ae.max() <= len(acc) and (ae > 0).sum() > 0
     assert 0 < M["thr"] < M["thr_hi"] < 1
     assert all(len(s) == 4 and 0 <= s[3] < 2 ** 28 for s in d["shops"])
+    import build_app as BA
+    v = BA.verified_shops()                                                  # #46 확인된 실제 가게만 · 가짜 영업 시간 없음
+    assert M["hours_known"] is False and len(d["shops"]) == len(v) and M["shops_asof"]
+    assert all(s[3] == 2 ** 28 - 1 for s in d["shops"]) and {s[2][0] for s in d["shops"]} <= set(v["name"].astype(str))
     assert {p["k"] for p in d["places"]} == {"역", "동", "지구대"}
     assert "rung" not in d and "run_bands" not in M and "gr" not in d      # 실데이터 판 전용(#32 · #35) 자료가 공개 판에 없다
 
@@ -146,6 +156,19 @@ def test_real_app_build(tmp_path):
     assert (tmp_path / "밤길앱_실데이터.bat").exists() and (tmp_path / "밤길앱_실데이터_휴대폰으로_보기.bat").exists()
     js = (SRC / "app" / "app.js").read_text(encoding="utf-8")
     assert all(t in js for t in ("통신 유동인구", "심야 업종 가게", "자료 부족", "내부 시연용", "주변 칸 값으로 채워요"))
+    # #44 카드사 블록 경계가 있으면 '문 연 가게' = 카드 결제로 본 평소 영업 — 시간대마다 다르다(없으면 #19 처럼 영업 여부 모름)
+    card = (ROOT / "data" / "real" / "raw" / "card_block_centroid.csv").exists()
+    assert M["hours_known"] is card
+    assert all(t in js for t in ("카드 결제로 본 평소 영업", "한 카드사 자료", "이 구역 어딘가"))
+    v = BA.verified_shops()                                                  # #46 이름을 단 가게 자리는 확인 목록(6월판 좌표)에 있는 것만
+    named = np.array([s[:2] for s in d["shops"] if not any("이 구역 어딘가" in n for n in s[2])])
+    vk = v[["lat6", "lon6"]].to_numpy()
+    assert len(named) and (np.abs(named[:, None, :] - vk[None, :, :]).max(axis=2).min(axis=1) < 2e-5).all()
+    if card:
+        import night_core as NC
+        bits = np.array([s[3] for s in d["shops"]], dtype=np.int64)
+        f23, t01 = NC.slot_index(4, 23), NC.slot_index(1, 1)
+        assert ((bits >> f23) & 1).sum() > ((bits >> t01) & 1).sum() > 0
     assert "블록으로 합치거나" not in js and "mask_merge_m" not in js
     # #35 러닝 새벽 · 저녁 — 적재 결과(run_terms.npz)가 있으면 시간대마다 등급(1~3)만 싣는다
     if (BA.REAL_PROTO / "run_terms.npz").exists():

@@ -17,8 +17,7 @@ import build_share as BS  # noqa: E402
 import ingest_inventory as II  # noqa: E402
 import night_core as NC  # noqa: E402
 
-PAGES = ["proto_pages/route.py", "proto_pages/bus.py", "proto_pages/lights.py",
-         "proto_pages/priority.py", "proto_pages/sources.py"]
+PAGES = ["proto_pages/lights.py", "proto_pages/priority.py", "proto_pages/sources.py"]   # 밤길 찾기 · 막차는 #47 에서 시민 앱으로(보관)
 need_real = pytest.mark.skipif(not (ROOT / "data" / "real" / "proto" / "terms.npz").exists(),
                                reason="data/real/proto 없음 — 민간 실데이터는 이 PC에만 있다")
 
@@ -108,5 +107,3 @@ def test_real_pages_render(page, monkeypatch):
     assert len(at.exception) == 0, [e.value for e in at.exception]
     shown = " ".join(c.value for c in at.caption)
     assert "내부 검토용" in shown                                     # 실데이터 판 표시
-    if page == "proto_pages/route.py":
-        assert len(at.metric) >= 4

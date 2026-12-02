@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#16325c">
 <title>안산 밤길</title>
+<!-- 링크 미리보기(#51 — 카카오톡 · 메신저로 주소를 보낼 때). 그림은 공개 주소(#40)의 것 -->
+<meta name="description" content="밤에 걷고 달리는 길을 함께 골라 드려요 — 사람 다니는 길 · 문 연 가게 · 막차 내릴 곳. 시연판(사람 수는 가상 데이터) · 안산시 공식 서비스 아님">
+<meta property="og:type" content="website">
+<meta property="og:title" content="안산 밤길">
+<meta property="og:description" content="밤에 걷고 달리는 길을 함께 골라 드려요 — 사람 다니는 길 · 문 연 가게 · 막차 내릴 곳 (시연판)">
+<meta property="og:image" content="https://ph3kim-source.github.io/ansan-night-walk/html/app/icons/og-card.png">
 <!-- 설치형 웹앱(PWA, 수정사항 #31) — 홈 화면 아이콘 · 전체 화면 · 오프라인(지도 바탕 빼고) -->
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
@@ -17,6 +23,14 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<!-- 불러오는 동안(#51 — 느린 LTE 에서 앱 자료를 받는 7초 남짓 회색 빈 화면이었다). app.js 가 다 되면 지운다 -->
+<div id="splash" role="status" aria-live="polite">
+  <img src="icons/icon-192.png" alt="">
+  <b>안산 밤길</b>
+  <span class="sp-msg">길 자료를 불러오는 중…</span>
+  <i class="sp-bar"></i>
+</div>
+<script>setTimeout(function () { var m = document.querySelector("#splash .sp-msg"); if (m) m.textContent = "인터넷이 느리면 조금 더 걸려요 · 잠시만 기다려 주세요"; }, 12000);</script>
 <div id="map" aria-label="지도"></div>
 
 <div id="panel">
@@ -81,6 +95,7 @@
     <p class="ob-sub">밤에 걷고 달리는 길을<br>함께 골라 드려요</p>
     <ul>
       <li><i>🚶</i><div><b>사람 다니는 길로 집까지</b><span>조금만 더 걸으면 사람이 드문 구간을 줄여 드려요</span></div></li>
+      <li><i>🚌</i><div><b>막차, 어디서 내릴까</b><span>집까지 사람 다니는 길로 가는 정류장을 알려 드려요</span></div></li>
       <li><i>🏃</i><div><b>몇 분 달릴지 고르면 코스 추천</b><span>드로잉 런 · 차 없는 길, 완주하면 뱃지</span></div></li>
       <li><i>🔒</i><div><b>기록은 이 휴대폰 안에만</b><span>위치와 달린 길은 밖으로 보내지 않아요</span></div></li>
     </ul>

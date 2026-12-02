@@ -64,7 +64,15 @@ h3{margin:4px 0 8px;font-size:17px}
 .btns{display:flex;gap:8px;margin:10px 0}
 .btns .btn{flex:1}
 .pts{display:flex;flex-direction:column;gap:6px;margin:6px 0 4px}
+/* 출발 · 도착 칸(#42) — 늘 두 칸이 보이고, 칸을 누르면 그 칸을 채울 차례(지도를 누르면 바로 그 칸으로) */
+.ptbox{display:flex;align-items:stretch;gap:8px;margin:4px 0 8px}
+.ptbox .pts{flex:1;margin:0}
+.ptbox button.pt{width:100%;text-align:left;background:#f3f4f6;border:1.5px solid transparent;border-radius:10px;padding:9px 10px;cursor:pointer;font:inherit;color:inherit}
+.ptbox button.pt.want{border-color:var(--blue);background:#eef4ff}
+.ptbox button.pt.empty span{color:#9aa0a6}
+.ptbox .swap{flex:none;width:40px;border:0;border-radius:10px;background:#f3f4f6;font-size:18px;cursor:pointer}
 .pt{display:flex;align-items:center;gap:8px;font-size:14px}
+.sep{height:1px;background:#e5e7eb;margin:16px 0 8px}                /* 러닝 — 길찾기와 추천 코스 사이(#43) */
 .pt i{width:10px;height:10px;border-radius:50%;flex:none}
 .pt .s{background:var(--green)} .pt .e{background:var(--blue)}
 .pt span{color:var(--mut)}
@@ -117,6 +125,7 @@ h3{margin:4px 0 8px;font-size:17px}
 .mk{background:var(--green);color:#fff;font-size:11px;font-weight:800;padding:4px 8px;border-radius:999px;border:2px solid #fff;
   box-shadow:0 1px 4px rgba(0,0,0,.35);white-space:nowrap;transform:translate(-50%,-125%);display:inline-block}
 .mk.e{background:var(--blue)}
+.mk.q{background:#5f6368}                                   /* 지도를 누른 곳(#42) — 출발 · 도착을 고르기 전 */
 .mk.run{background:var(--amber)}
 .pinwrap{width:0;height:0}
 .me{width:16px;height:16px;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 0 0 6px rgba(26,115,232,.2);transform:translate(-50%,-50%)}
@@ -127,6 +136,7 @@ h3{margin:4px 0 8px;font-size:17px}
 .poi.shop{background:#f29900}
 .poi.cop{background:#2e7d32}
 .poi.acc{background:#d93025;font-weight:900}
+.poi.bus{background:#5f6368;font-size:11px}.poi.bus.on{background:#1a73e8;transform:scale(1.15)}   /* 막차 정류장(#47) — 고른 곳은 파랑 */
 /* 러닝 낮 · 밤 기준 · 코스 태그 · 보행 사고 잦았던 곳 (#26) */
 .row.dn .lab{width:auto;margin:0 0 0 4px}
 .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
@@ -162,13 +172,14 @@ h3{margin:4px 0 8px;font-size:17px}
   #sheet{bottom:var(--tabh,58px)}
   #modes,#menuBtn{display:none}
   #top{padding-left:12px}
+  #qres{left:-12px}          /* 휴대폰은 메뉴 단추가 없어 검색 칸이 왼쪽 끝에서 시작한다(#51 — 결과 첫 글자가 잘렸다) */
 }
 @media (min-width:900px){ #tabbar{display:none} }
 
 #ob{position:fixed;inset:0;z-index:3000;background:radial-gradient(120% 60% at 50% 18%,#2a4d93 0%,#13285a 45%,#0a1530 100%);
-  color:#fff;display:flex;align-items:center;justify-content:center;padding:24px 22px;overflow:auto}
+  color:#fff;display:flex;padding:24px 22px;overflow:auto}   /* 가운데 맞춤은 .ob-in margin:auto — 화면이 낮으면 위가 잘리지 않고 스크롤된다(#51) */
 #ob[hidden]{display:none}
-.ob-in{max-width:380px;width:100%;text-align:center}
+.ob-in{max-width:380px;width:100%;text-align:center;margin:auto}
 .ob-ic{width:88px;height:88px;border-radius:22px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
 #ob h1{font-size:28px;margin:14px 0 4px;letter-spacing:-.6px}
 .ob-sub{color:#c7d3ec;margin:0 0 22px;font-size:15px;line-height:1.5}
@@ -181,6 +192,19 @@ h3{margin:4px 0 8px;font-size:17px}
 .btn.white{background:#fff;color:var(--navy);width:100%;padding:14px;font-size:16px}
 .ob-skip{border:0;background:none;color:#c9d3e6;font-weight:700;margin-top:8px;padding:8px 12px;font-size:14px}
 .ob-foot{font-size:11px;color:#7f90b0;margin:14px 0 0}
+@media (max-height:720px){      /* 작은 휴대폰(#51 — 360×640 에서 첫 안내가 한 화면을 넘었다) */
+  #ob{padding:14px 20px}
+  .ob-ic{width:60px;height:60px;border-radius:16px}
+  #ob h1{font-size:23px;margin:8px 0 2px}
+  .ob-sub{margin:0 0 12px;font-size:14px}
+  #ob ul{gap:9px;margin:0 0 12px}
+  #ob li i{width:34px;height:34px;font-size:18px}
+  #ob li b{font-size:14px}
+  #ob li span{font-size:12px;line-height:1.35}
+  .ob-note{margin:0 0 10px}
+  .btn.white{padding:12px}
+  .ob-foot{margin:8px 0 0}
+}
 
 .greet{margin:2px 0 2px}
 .greet b{display:block;font-size:17px;letter-spacing:-.3px}
@@ -191,6 +215,9 @@ h3{margin:4px 0 8px;font-size:17px}
 .tile .em{font-size:23px;line-height:1.25}
 .tile small{font-size:10.5px;color:#5f6b7a;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 3px}
 .t1{background:#ffe9d2}.t2{background:#e3eeff}.t3{background:#efe8ff}.t4{background:#fff2c7}
+.t5{background:#e2f5ea}
+.tile.wide{grid-column:1/-1;flex-direction:row;justify-content:center;gap:8px;padding:8px 10px}   /* 막차(#47) — 네 칸 아래 한 줄 */
+.tile.wide .em{font-size:20px}
 .leaflet-popup-content{margin:10px 12px;font-size:13px;line-height:1.5}
 .leaflet-popup-content b{font-size:14px}
 .pop .btns{margin:8px 0 0}
@@ -237,3 +264,22 @@ h3{margin:4px 0 8px;font-size:17px}
   #toast{bottom:40px!important;left:calc(50% + 200px)}
   #baseNote{left:calc(50% + 200px);top:18px}
 }
+
+.row.scroll{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}   /* 막차 버스 고르기(#47) — 많으면 옆으로 밀어 보기 */
+.row.scroll .chip{flex:0 0 auto}
+/* 바탕지도 고르기(#51) — 인증키는 '관리용'으로 접어 둔다 */
+.basepick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 10px}
+.basepick button{border:1px solid var(--line);background:#fff;border-radius:12px;padding:12px 8px;font-weight:700;font-size:13.5px}
+.basepick button.on{border-color:var(--blue);background:#e8f0fe;color:var(--blue)}
+.adv{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.adv summary{cursor:pointer;color:var(--mut);font-size:12.5px}
+/* 불러오는 화면(#51) — 첫 실행 안내와 같은 바탕. app.js 가 준비되면 .off 로 사라진다 */
+#splash{position:fixed;inset:0;z-index:4000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  background:radial-gradient(120% 60% at 50% 18%,#2a4d93 0%,#13285a 45%,#0a1530 100%);color:#fff;transition:opacity .3s ease}
+#splash.off{opacity:0;pointer-events:none}
+#splash img{width:88px;height:88px;border-radius:22px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+#splash b{font-size:26px;letter-spacing:-.5px;margin-top:6px}
+#splash .sp-msg{font-size:13.5px;color:#c7d3ec;text-align:center;padding:0 24px}
+#splash .sp-bar{display:block;width:120px;height:3px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden;position:relative;margin-top:6px}
+#splash .sp-bar::after{content:"";position:absolute;top:0;bottom:0;width:40%;border-radius:3px;background:#ffd666;animation:spbar 1.1s ease-in-out infinite}
+@keyframes spbar{0%{left:-40%}100%{left:100%}}

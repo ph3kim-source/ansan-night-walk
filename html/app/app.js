@@ -91,21 +91,22 @@ function dijkstra(s, t, w, limit) {
   while (nodes[nodes.length - 1] !== s) { const y = nodes[nodes.length - 1]; edges.push(PE[y]); nodes.push(PN[y]); }
   return {nodes: nodes.reverse(), edges: edges.reverse()};
 }
-function stats(edges, slot) {           // NightGraph.stats — 길이 · 사람 드문 구간 · 최장 연속
+/* bad — 간선마다 '피할 구간' 0/1(러닝 길찾기 #43). 없으면 밤길: 그 시간대 사람 드묾 등급. 0/1 이면 NightGraph.frontier(act = 1 − bad, thr 0.5)와 같은 계산 */
+function stats(edges, slot, bad) {      // NightGraph.stats — 길이 · 피할(사람 드문) 구간 · 최장 연속
   const o = slot * E; let L = 0, dk = 0, run = 0, worst = 0;
-  for (const e of edges) { const l = LEN[e]; L += l; if (ACTC[o + e] === 0) { dk += l; run += l; if (run > worst) worst = run; } else run = 0; }
+  for (const e of edges) { const l = LEN[e]; L += l; if (bad ? bad[e] === 1 : ACTC[o + e] === 0) { dk += l; run += l; if (run > worst) worst = run; } else run = 0; }
   return {len: L, dark: dk, worst};
 }
-function frontier(s, t, slot) {         // NightGraph.frontier — α 격자마다 길 하나, 같은 길은 한 번만. [0] = 최단경로
+function frontier(s, t, slot, bad) {    // NightGraph.frontier — α 격자마다 길 하나, 같은 길은 한 번만. [0] = 최단경로
   const w = new Float64Array(E); for (let e = 0; e < E; e++) w[e] = LEN[e];
   const base = dijkstra(s, t, w, Infinity);
   if (!base) return [];
   const out = [], seen = new Set(), o = slot * E;
-  const add = (a, p) => { const k = p.edges.join(","); if (seen.has(k)) return; seen.add(k); out.push(Object.assign({alpha: a}, p, stats(p.edges, slot))); };
+  const add = (a, p) => { const k = p.edges.join(","); if (seen.has(k)) return; seen.add(k); out.push(Object.assign({alpha: a}, p, stats(p.edges, slot, bad))); };
   add(0, base);
   for (const a of M.alpha_grid) {
     if (a === 0) continue;
-    for (let e = 0; e < E; e++) w[e] = LEN[e] * (1 + a * DK[ACTC[o + e]]);
+    for (let e = 0; e < E; e++) w[e] = LEN[e] * (1 + a * (bad ? bad[e] : DK[ACTC[o + e]]));
     let lim = 0; for (const e of base.edges) lim += w[e];
     const p = dijkstra(s, t, w, lim * (1 + 1e-9) + 1e-6);     // 최단경로의 α 비용이 상한
     if (p) add(a, p);
@@ -147,8 +148,9 @@ const osm = cls => L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
 const VKEY = store.raw(KEY_VW) || M.vworld_key || "";  // 이 브라우저에 넣은 키 → 앱에 넣어 둔 키(#41, 사용자 결정) → 없으면 OSM
 const vw = layer => L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${encodeURIComponent(VKEY)}/${layer}/{z}/{y}/{x}.png`,
   {maxZoom: 19, attribution: '&copy; <a href="https://www.vworld.kr">브이월드</a>(국토교통부)'});
-const BASES = VKEY ? [{t: "일반", l: vw("Base"), vw: 1}, {t: "야간", l: vw("midnight"), vw: 1}, {t: "OSM", l: osm()}, {t: "OSM 어둡게", l: osm("dark-tiles")}]
-                   : [{t: "일반", l: osm()}, {t: "어둡게", l: osm("dark-tiles")}];
+const BASES = VKEY ? [{t: "일반", d: "브이월드 일반", l: vw("Base"), vw: 1}, {t: "야간", d: "브이월드 야간", l: vw("midnight"), vw: 1},
+                      {t: "OSM", d: "OSM 일반", l: osm()}, {t: "OSM 어둡게", d: "OSM 어둡게", l: osm("dark-tiles")}]
+                   : [{t: "일반", d: "OSM 일반", l: osm()}, {t: "어둡게", d: "OSM 어둡게", l: osm("dark-tiles")}];
 let baseI = 0;
 function setBase(i) { BASES.forEach((b, k) => { if (k === i) b.l.addTo(map); else map.removeLayer(b.l); }); baseI = i; $("baseLabel").textContent = BASES[i].t; store.set(KEY_BASE, i); }
 function note(msg) { const n = $("baseNote"); n.textContent = msg; n.style.display = "block"; setTimeout(() => { n.style.display = "none"; }, 7000); }
@@ -167,9 +169,12 @@ const LY = {walk: L.layerGroup().addTo(map), run: L.layerGroup(), me: L.layerGro
 const pin = (txt, cls) => L.divIcon({className: "pinwrap", html: `<span class="mk ${cls || ""}">${esc(txt)}</span>`, iconSize: [0, 0]});
 const REAL = !!M.real;                                // 실데이터 판(#32) — real_app 에만. 공개 판은 가상 데이터
 function monthsTxt() { const m = M.months || []; if (!m.length) return ""; const f = s => `${s.slice(0, 4)}년 ${+s.slice(4)}월`; return m.length > 1 ? `${f(m[0])}~${+m[m.length - 1].slice(4)}월` : f(m[0]); }
-const SHOP_T = M.hours_known ? "문 연 가게" : "심야 업종 가게";     // 실데이터 판은 카드 블록 위치가 없어 영업 여부를 모른다
-const SHOP_NOTE = M.hours_known ? "영업 여부는 가상 데이터" : "밤에 여는 업종 — 영업 여부는 확인하지 못했어요";
+const SHOP_T = M.hours_known ? "문 연 가게" : "심야 업종 가게";     // 실데이터 판은 카드사 블록 경계(#44)가 있어야 영업 여부를 안다
+const CARD = REAL && M.hours_known;                   // 실데이터 판 + 블록 경계(#44) — 카드 결제로 본 평소 영업(한 카드사 표본이라 놓치는 가게가 있다)
+const SHOP_NOTE = CARD ? "카드 결제로 본 평소 영업이에요(그 요일 · 시각 밤의 절반 넘게 결제가 있던 곳). 한 카드사 자료라 결제가 없던 가게도 열었을 수 있어요"
+  : M.hours_known ? "영업 여부는 가상 데이터" : "밤에 여는 업종 — 영업 여부는 확인하지 못했어요";
 const SHOP_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M3 9h18l-2-5H5zM5 10v10h14V10M10 20v-5h4v5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/></svg>';
+const shopPop = s => `<b>${SHOP_T}</b><br>${s[2].length ? s[2].map(esc).join("<br>") : "심야 업종 가게"}<div class="note">${M.hours_known ? `${esc(when(W.slot))} 기준 · ` : ""}${SHOP_NOTE}</div>`;
 const poiIcon = (html, cls) => L.divIcon({className: "pinwrap", html: `<div class="poi ${cls}">${html}</div>`, iconSize: [0, 0]});
 const meIcon = () => L.divIcon({className: "pinwrap", html: '<div class="me"></div>', iconSize: [0, 0]});
 /* 보행 사고가 잦았던 곳(#26) — 도로교통공단 사고다발지역(공개). 사고가 많이 났던 곳이라는 사실만 알린다(경로 계산에는 안 씀) */
@@ -189,19 +194,27 @@ function fitTo(pts) {
   if (!pts || !pts.length) return;
   const b = L.latLngBounds(pts);
   if (innerWidth >= 900) map.fitBounds(b, {paddingTopLeft: [430, 50], paddingBottomRight: [90, 50], maxZoom: 17});
-  else map.fitBounds(b, {paddingTopLeft: [24, 120], paddingBottomRight: [70, $("sheet").offsetHeight + 24], maxZoom: 17});
+  else {                                // 휴대폰 — 시트는 아래 탭 위에 떠 있다: 시트 높이가 아니라 지도 아래 끝 ~ 시트 위 끝을 비운다(#43 에서 찾음)
+    const c = map.getContainer(), hide = Math.min(Math.max(0, c.getBoundingClientRect().bottom - $("sheet").getBoundingClientRect().top), c.clientHeight - 300);
+    // 시트가 길면(막차 #47) 남는 지도가 없어 지나치게 확대됐다 — 위 120 + 아래 여유를 빼고 지도 160px 은 남긴다
+    map.fitBounds(b, {paddingTopLeft: [24, 120], paddingBottomRight: [70, hide + 24], maxZoom: 17});
+  }
 }
 function locate(cb, fail) {             // fail — 위치를 못 받으면(권한 · 실내 · PC) 할 일. 없으면 안내만
   if (!navigator.geolocation) { if (fail) fail(); else toast("이 브라우저는 위치를 쓸 수 없어요"); return; }
   navigator.geolocation.getCurrentPosition(p => { const q = [p.coords.latitude, p.coords.longitude]; LY.me.clearLayers(); L.marker(q, {icon: meIcon(), interactive: false}).addTo(LY.me); if (cb) cb(q); },
     () => { if (fail) fail(); else toast("위치를 받지 못했어요 · 브라우저 위치 권한을 확인하세요"); }, {enableHighAccuracy: true, timeout: 10000, maximumAge: 30000});
 }
-$("locBtn").onclick = () => locate(q => map.setView(q, Math.max(map.getZoom(), 16)));
+/* 안산 밖에서 열었을 때(#51 — 발표 · 외부 공유) — 지도를 안산 밖으로 옮기지 않고 알리기만 한다 */
+const AREA = (function () { let a = 90, b = -90, c = 180, d = -180; for (let i = 0; i < N; i++) { if (!GIANT[i]) continue; const y = LAT[i] / 1e6, x = LNG[i] / 1e6; if (y < a) a = y; if (y > b) b = y; if (x < c) c = x; if (x > d) d = x; }
+  return L.latLngBounds([a, c], [b, d]).pad(0.05); })();
+const OUTSIDE = "지금 위치는 안산 밖이에요 · 안산 지도를 그대로 둘게요";
+$("locBtn").onclick = () => locate(q => { if (AREA.contains(q)) map.setView(q, Math.max(map.getZoom(), 16)); else toast(OUTSIDE, 3600); });
 
 /* ── 5. 밤길 ───────────────────────────────────────────────── */
 const S = {mode: "walk"};
 const W = {s: null, e: null, slot: nowSlot(), detour: M.detour, front: null, base: null, best: null, busy: false, nShops: 0, nCops: 0,
-           opt: "rec", routes: null};                  // opt — 고른 길 카드(rec · fast · people, #28)
+           opt: "rec", routes: null, want: null};      // opt — 고른 길 카드(rec · fast · people, #28) · want — 채울 칸('s' · 'e', #42)
 const GRADE = {0: ["#c4c7cc", "자료 부족"], 1: ["#9aa0a6", "사람 드묾"], 2: ["#8ab4f8", "보통"], 3: ["#1a73e8", "사람 많음"]};
 // 화면 등급 = 길 찾기에 쓰는 등급 그대로(#38). 실데이터 판 가린 칸도 이웃에서 빌린 값이라(#34) 0 '자료 부족'은 없다
 const gradeOf = (e, s) => ACTC[s * E + e] + 1;
@@ -214,7 +227,7 @@ function placeName(i) {
   for (const q of D.places) { if (q.k !== "동") continue; const d = dist(p, [q.lat, q.lng]); if (d < bd) { bd = d; best = q; } }
   return best ? `${best.t} 일대` : "지도에서 고른 곳";
 }
-function poisAlong(nodes) {             // 그 시각에 문 연 가게(가상) · 밤에 문 여는 지구대
+function poisAlong(nodes) {             // 그 시각에 문 연 가게(공개 판은 영업 시간을 몰라 심야 업종 가게 전부, #46) · 밤에 문 여는 지구대
   const out = [], r = M.anchor_r_m, step = Math.max(1, Math.floor(nodes.length / 250)), samp = [];
   for (let k = 0; k < nodes.length; k += step) samp.push(ll(nodes[k]));
   samp.push(ll(nodes[nodes.length - 1]));
@@ -224,7 +237,7 @@ function poisAlong(nodes) {             // 그 시각에 문 연 가게(가상) 
   open.forEach((s, k) => {
     if (k % every) return;
     out.push(L.marker([s[0], s[1]], {icon: poiIcon(SHOP_SVG, "shop")})
-      .bindPopup(`<b>${SHOP_T}</b><br>${s[2].length ? s[2].map(esc).join("<br>") : "심야 업종 가게"}<div class="note">${esc(when(W.slot))} 기준 · ${SHOP_NOTE}</div>`));
+      .bindPopup(shopPop(s)));
   });
   const cops = D.police.filter(p => near(p, r * 2));
   cops.forEach(p => out.push(L.marker([p[0], p[1]], {icon: poiIcon("경", "cop")}).bindPopup(`<b>${esc(p[2])}</b><br>${esc(p[3])} · 밤에도 문을 엽니다`)));
@@ -236,17 +249,7 @@ function drawWalk(fit) {
   if (W.best && W.base) {
     const others = new Set(Object.values(W.routes || {}).filter(r => r && r !== W.best));   // 고르지 않은 길은 회색 점선
     others.forEach(r => L.polyline(r.nodes.map(ll), {color: "#5f6368", weight: 4, opacity: .5, dashArray: "6 8", interactive: false}).addTo(LY.walk));
-    const pts = W.best.nodes.map(ll);
-    L.polyline(pts, {color: "#fff", weight: 11, opacity: .95, interactive: false}).addTo(LY.walk);
-    let g0 = null, seg = [];
-    const flush = () => { if (seg.length > 1) L.polyline(seg, {color: GRADE[g0][0], weight: 7, opacity: .96, interactive: false}).addTo(LY.walk); };
-    W.best.edges.forEach((e, k) => {
-      const g = gradeOf(e, W.slot);
-      if (g !== g0 && seg.length) { flush(); seg = [seg[seg.length - 1]]; }
-      if (!seg.length) seg.push(pts[k]);
-      seg.push(pts[k + 1]); g0 = g;
-    });
-    flush();
+    drawGraded(W.best, W.slot, LY.walk);
     poisAlong(W.best.nodes).forEach(m => m.addTo(LY.walk));
     accDraw(accOn(W.best.edges), LY.walk);
   }
@@ -274,19 +277,44 @@ function compute() {
   }, 20);
 }
 function setPoint(which, i) {
-  W[which] = i; W.front = W.base = W.best = W.routes = null;
+  W[which] = i; if (W.want === which) W.want = null; W.front = W.base = W.best = W.routes = null; LYQ.clearLayers();
   if (W.s != null && W.e != null) { drawWalk(); compute(); } else { drawWalk(); renderWalk(); }
 }
+/* 출발 · 도착 고르기(#42, 사용자 요청 — 네이버 지도처럼). 지도를 누르거나 검색으로 고른 곳에 핀을 꽂고 [여기서 출발] [여기로 도착]을 직접 고른다.
+   예전(#24)의 '첫 누름 = 출발 · 둘째 = 도착 · 그다음 = 도착 바꾸기'는 헷갈린다는 사용자 의견으로 없앴다.
+   위 출발 · 도착 칸을 먼저 누르면(W.want) 그다음 지도 누름 · 검색은 바로 그 칸으로 간다 */
+const LYQ = L.layerGroup().addTo(map);
+const PT = () => S.mode === "run" ? RR : W;                            // 지금 탭의 출발 · 도착(밤길 W · 러닝 길찾기 RR, #43)
+function setPt(which, i) { if (S.mode === "run") setRunPoint(which, i); else setPoint(which, i); }
+function askPoint(i, title, sub, at) {
+  const st = PT();
+  if (st.want) { setPt(st.want, i); return; }
+  const first = st.s != null && st.e == null ? "e" : "s";            // 비어 있는 쪽을 앞(파란 버튼)에
+  const b = k => `<button class="btn ${k === first ? "" : "ghost"}" data-pt="${k}">${k === "s" ? "여기서 출발" : "여기로 도착"}</button>`;
+  // 창은 핀(길 위 지점) 바로 위에 — 핀이 가리지 않게
+  L.popup({maxWidth: 240, autoPanPaddingTopLeft: [20, 90], offset: [0, -18]}).setLatLng(ll(i)).setContent(`<div class="pop"><b>${esc(title)}</b>${
+    sub ? `<br><span style="color:#6b7280">${esc(sub)}</span>` : ""}<div class="btns">${b(first)}${b(first === "s" ? "e" : "s")}</div></div>`).openOn(map);
+  LYQ.clearLayers();                                                  // 창을 연 뒤에 핀 — 예전 창이 닫히며 핀을 지우므로(popupclose)
+  L.marker(ll(i), {icon: pin("여기", "q"), interactive: false}).addTo(LYQ);
+  setTimeout(() => document.querySelectorAll(".pop [data-pt]").forEach(x => { x.onclick = () => { map.closePopup(); setPt(x.dataset.pt, i); }; }), 0);
+}
+map.on("popupclose", () => LYQ.clearLayers());
 map.on("click", ev => {
-  if (S.mode !== "walk") return;
+  if (S.mode === "run" && (R.T || R.sel)) return;                     // 러닝 — 코스를 보거나 달리는 중에는 고르지 않음
+  if (S.mode === "walk" && BS.on && !BS.wantHome) return;             // 막차(#47) — 집을 고를 때만 지도 누름을 받는다
   const p = snap(ev.latlng.lat, ev.latlng.lng);
   if (p.i < 0 || p.m > M.snap_max_m) { toast("안산 밤길 지도 안의 길 가까이를 눌러 주세요"); return; }
-  if (W.s == null) setPoint("s", p.i);
-  else if (W.e == null) setPoint("e", p.i);
-  else { setPoint("e", p.i); toast("도착지를 바꿨어요"); }
+  if (S.mode === "walk" && BS.on) { setBusHome(p.i); return; }
+  askPoint(p.i, placeName(p.i), "", ev.latlng);
 });
-const ptsHtml = () => `<div class="pts">${W.s != null ? `<div class="pt"><i class="s"></i>출발 <span>${esc(placeName(W.s))}</span></div>` : ""}${
-  W.e != null ? `<div class="pt"><i class="e"></i>도착 <span>${esc(placeName(W.e))}</span></div>` : ""}</div>`;
+function ptRow(k, st) {
+  st = st || W;
+  const set = st[k] != null, want = st.want === k, nm = k === "s" ? "출발" : "도착";
+  return `<button class="pt ${want ? "want" : ""} ${set ? "" : "empty"}" data-want="${k}"><i class="${k}"></i>${nm} <span>${
+    set ? esc(placeName(st[k])) : want ? "지도를 누르거나 검색하세요" : `${nm}할 곳을 정하세요`}</span></button>`;
+}
+const ptsHtml = st => { st = st || W; return `<div class="ptbox"><div class="pts">${ptRow("s", st)}${ptRow("e", st)}</div>${
+  st.s != null || st.e != null ? `<button class="swap" id="swap" aria-label="출발 도착 바꾸기" title="출발 ↔ 도착">⇅</button>` : ""}</div>`; };
 function timeHtml() {
   const [night, h] = M.slots[W.slot];
   return `<div class="row"><span class="lab">언제 걸어요? · <b>${esc(when(W.slot))}</b></span>${[...DOWS].map((d, i) =>
@@ -327,7 +355,7 @@ function homeName() { const h = home(), x = $("homeName"); if (x) x.textContent 
 function goHome() {
   const h = home();
   if (!h) { toast("길을 찾은 뒤 '도착을 집으로 등록'을 누르면, 다음부터 '집으로' 한 번에 가요", 4200); return; }
-  W.s = null; W.e = h.i; W.front = W.base = W.best = W.routes = null; LY.shops.clearLayers();
+  W.s = null; W.e = h.i; W.want = "s"; W.front = W.base = W.best = W.routes = null; LY.shops.clearLayers();   // 출발 칸이 채울 차례 — 지도를 누르면 바로 출발
   drawWalk(); renderWalk(); map.setView(ll(h.i), 15);                // 바로 '도착: 집'으로 — 위치는 그다음에(못 받으면 지도에서 출발)
   toast("내 위치를 찾고 있어요 · 출발할 곳을 지도에서 눌러도 돼요", 3000);
   locate(q => {
@@ -337,19 +365,20 @@ function goHome() {
     setPoint("s", p.i);
   }, () => toast("위치를 받지 못했어요 · 출발할 곳을 지도에서 눌러 주세요", 3600));
 }
-function showOpenShops() {              // 지금 화면 안에서 그 시각 문 연 가게(가상 데이터) — 길을 찾기 전에도 보이게
+function showOpenShops() {              // 지금 화면 안에서 그 시각 문 연 가게(공개 판은 확인된 심야 업종 가게, #46) — 길을 찾기 전에도 보이게
   LY.shops.clearLayers();
   const b = map.getBounds(), open = D.shops.filter(s => ((s[3] >> W.slot) & 1) && b.contains([s[0], s[1]]));
   const every = Math.max(1, Math.ceil(open.length / 60));
   open.forEach((s, k) => {
     if (k % every) return;
-    L.marker([s[0], s[1]], {icon: poiIcon(SHOP_SVG, "shop")}).bindPopup(`<b>${SHOP_T}</b><br>${s[2].length ? s[2].map(esc).join("<br>") : "심야 업종 가게"}<div class="note">${esc(when(W.slot))} 기준 · ${SHOP_NOTE}</div>`).addTo(LY.shops);
+    L.marker([s[0], s[1]], {icon: poiIcon(SHOP_SVG, "shop")}).bindPopup(shopPop(s)).addTo(LY.shops);
   });
-  toast(open.length ? (M.hours_known ? `${when(W.slot)} 기준 문 연 가게 ${open.length}곳을 표시했어요(가상 데이터)`
+  toast(open.length ? (M.hours_known ? `${when(W.slot)} 기준 문 연 가게 ${open.length}곳을 표시했어요(${CARD ? "카드 결제 자료" : "가상 데이터"})`
                                      : `밤에 여는 업종 가게 ${open.length}곳을 표시했어요 · 영업 여부는 확인하지 못했어요`)
                     : `이 화면 안에는 ${SHOP_T}가 없어요 · 지도를 옮겨 보세요`, 3600);
 }
 function renderWalk() {
+  if (BS.on) { renderBus(); return; }                                 // 막차 내릴 곳(#47)을 보는 중
   let h;
   if (W.s == null && W.e == null) {
     const hm0 = home();
@@ -357,37 +386,176 @@ function renderWalk() {
       <div class="tiles">
         <button class="tile t1" id="tHome"><span class="em">🏠</span>집으로<small>${hm0 ? esc(hm0.name) : "등록하기"}</small></button>
         <button class="tile t2" id="fromMe"><span class="em">🧭</span>내 위치<small>여기서 출발</small></button>
-        <button class="tile t3" id="tMap"><span class="em">📍</span>지도에서<small>두 번 누르기</small></button>
-        <button class="tile t4" id="tShops"><span class="em">🏪</span>${M.hours_known ? "문 연 가게" : "심야 가게"}<small>${M.hours_known ? "지금 열린 곳" : "밤에 여는 업종"}</small></button>
+        <button class="tile t3" id="tMap"><span class="em">📍</span>지도에서<small>누르고 고르기</small></button>
+        <button class="tile t4" id="tShops"><span class="em">🏪</span>${M.hours_known ? "문 연 가게" : "심야 가게"}<small>${CARD ? "평소 이 시간" : M.hours_known ? "지금 열린 곳" : "밤에 여는 업종"}</small></button>
+        ${BUS.stops.length ? `<button class="tile t5 wide" id="tBus"><span class="em">🚌</span>막차, 어디서 내릴까<small>집 근처 정류장 고르기</small></button>` : ""}
       </div>
       <p class="sub">지도를 눌러 출발 · 도착을 고르거나, 위 검색으로 역 · 동을 찾아도 돼요.</p>`;
   } else if (W.s == null) {
-    h = `${ptsHtml()}<div class="hint">어디서 출발해요?</div><p class="sub">지도에서 출발할 곳을 누르세요.</p>
+    h = `${ptsHtml()}<div class="hint">어디서 출발해요?</div><p class="sub">${W.want === "s" ? "지도에서 출발할 곳을 누르세요." : "지도에서 출발할 곳을 누르고 '여기서 출발'을 고르세요."}</p>
       <div class="btns"><button class="btn" id="fromMe">내 위치에서 출발</button><button class="btn ghost" id="reset">처음으로</button></div>`;
   } else if (W.e == null) {
-    h = `${ptsHtml()}<div class="hint">어디로 가요?</div><p class="sub">지도에서 도착할 곳을 누르세요.</p>
-      <div class="btns"><button class="btn ghost" id="reset">출발 다시 고르기</button></div>`;
+    h = `${ptsHtml()}<div class="hint">어디로 가요?</div><p class="sub">${W.want === "e" ? "지도에서 도착할 곳을 누르세요." : "지도에서 도착할 곳을 누르고 '여기로 도착'을 고르세요."} 위 검색으로 역 · 동을 찾아도 돼요.</p>
+      <div class="btns"><button class="btn ghost" id="reset">처음으로</button></div>`;
   } else {
     const isHome = home() && home().i === W.e;
     h = `${ptsHtml()}${timeHtml()}${resultHtml()}
-      <div class="btns"><button class="btn line" id="swap">출발 ↔ 도착</button><button class="btn line" id="reset">다시 찍기</button></div>
+      <div class="btns"><button class="btn line" id="reset">처음부터 다시</button></div>
       ${isHome ? "" : `<div class="btns"><button class="btn ghost" id="setHome">🏠 도착을 집으로 등록</button></div>`}
       <p class="note">${REAL
-        ? `사람이 다니는 정도는 통신 유동인구(50m 칸, ${esc(monthsTxt())} 평균)로 계산했어요. 사는 사람이 적은 칸은 그 칸 값을 쓰지 않고 주변 칸 값으로 채워요. 가게 영업 여부는 확인하지 못했어요.`
-        : "사람이 다니는 정도와 가게 영업은 가상 데이터로 만든 시연이에요."} 이 앱은 사람이 다니는 길 · 문 연 가게를 기준으로 길을 고를 뿐, 범죄 여부는 알려 주지 않아요.</p>`;
+        ? `사람이 다니는 정도는 통신 유동인구(50m 칸, ${esc(monthsTxt())} 평균)로 계산했어요. 사는 사람이 적은 칸은 그 칸 값을 쓰지 않고 주변 칸 값으로 채워요. ${CARD ? "문 연 가게는 카드 결제 자료로 본 평소 영업이에요." : "가게 영업 여부는 확인하지 못했어요."}`
+        : "사람이 다니는 정도와 길 계산에 쓴 가게 영업은 가상 데이터로 만든 시연이에요. 지도의 가게는 실제 가게지만 영업 여부는 확인하지 못했어요."} 이 앱은 사람이 다니는 길 · 문 연 가게를 기준으로 길을 고를 뿐, 범죄 여부는 알려 주지 않아요.</p>`;
   }
   $("sheetBody").innerHTML = h;
   const B = $("sheetBody"), on = (id, f) => { const x = $(id); if (x) x.onclick = f; };
   on("fromMe", () => locate(q => { const p = snap(q[0], q[1]); if (p.i < 0 || p.m > M.snap_max_m) { toast("지금 위치가 안산 밤길 지도 밖이에요"); return; } map.setView(q, 16); setPoint("s", p.i); }));
   on("tHome", goHome);
-  on("tMap", () => toast("지도에서 출발할 곳을 누르고, 이어서 도착할 곳을 누르세요", 3200));
+  on("tMap", () => toast("지도에서 원하는 곳을 누른 뒤 '여기서 출발' 또는 '여기로 도착'을 고르세요", 3600));
   on("tShops", showOpenShops);
+  on("tBus", openBus);
   on("setHome", () => { store.set(KEY_HOME, {i: W.e, name: placeName(W.e)}); homeName(); toast("집으로 등록했어요 · 첫 화면 '집으로'로 한 번에 가요", 3200); renderWalk(); });
-  on("reset", () => { W.s = W.e = null; W.front = W.base = W.best = W.routes = null; drawWalk(); renderWalk(); });
-  on("swap", () => { const t = W.s; W.s = W.e; W.e = t; compute(); });
+  on("reset", () => { W.s = W.e = W.want = null; W.front = W.base = W.best = W.routes = null; LYQ.clearLayers(); map.closePopup(); drawWalk(); renderWalk(); });
+  on("swap", () => { const t = W.s; W.s = W.e; W.e = t; W.want = null; W.front = W.base = W.best = W.routes = null;
+    if (W.s != null && W.e != null) compute(); else { drawWalk(); renderWalk(); } });
+  B.querySelectorAll("[data-want]").forEach(b => { b.onclick = () => {      // 출발 · 도착 칸을 누르면 그 칸을 채울 차례(#42)
+    W.want = W.want === b.dataset.want ? null : b.dataset.want; renderWalk();
+    if (W.want) toast(`지도에서 ${W.want === "s" ? "출발" : "도착"}할 곳을 누르거나 위에서 검색하세요`, 3000);
+  }; });
   B.querySelectorAll("[data-night]").forEach(b => { b.onclick = () => { W.slot = slotOf(+b.dataset.night, M.slots[W.slot][1]); compute(); }; });
   B.querySelectorAll("[data-hour]").forEach(b => { b.onclick = () => { W.slot = slotOf(M.slots[W.slot][0], +b.dataset.hour); compute(); }; });
   B.querySelectorAll("[data-opt]").forEach(b => { b.onclick = () => { if (!W.routes) return; pickRoute(b.dataset.opt); drawWalk(); renderWalk(); }; });
+  placeFabs();
+}
+
+/* ── 5-2. 막차 내릴 곳(#47 — 담당자 화면 '시민 화면 검토'의 proto_pages/bus.py 를 옮김) ──────────
+   집 근처(직선 BUS_WALK_MAX_M)에 서는 버스를 고르면, 그 버스의 집 근처 정류장마다 집까지 '추천 경로'(밤길과 같은 frontier · choose, 우회 예산 M.detour)를 구해
+   사람 드문 구간 → 최장 연속 → 거리 순으로 줄 세운다(bus.py 와 같은 규칙). 길 건너 같은 이름 정류장은 나은 쪽 하나만.
+   버스 노선 · 첫차 · 막차 · 배차 간격 = 국토교통부 버스정보(TAGO, 공개). 막차 시각은 출발 정류장 기준 */
+const BUS = D.bus || {routes: [], stops: []};
+const BS = {on: false, home: null, route: null, rows: null, sel: 0, wantHome: false, busy: false, msg: null};
+function busNear() {                     // 집 근처 정류장 · 그 정류장에 서는 노선(집 근처 정류장이 많은 순)
+  const h = ll(BS.home), near = [], cnt = new Map();
+  BUS.stops.forEach((s, k) => {
+    const d = dist(h, [s[1], s[2]]);
+    if (d <= M.bus_walk_max_m) { near.push({k, d}); s[4].forEach(r => cnt.set(r, (cnt.get(r) || 0) + 1)); }
+  });
+  return {near, routes: [...cnt.entries()].sort((a, b) => (b[1] - a[1]) || (a[0] - b[0])).map(x => x[0])};
+}
+function busCompute() {
+  BS.rows = null; BS.sel = 0; BS.msg = null;
+  if (BS.home == null || BS.route == null) return;
+  const cand = busNear().near.filter(x => BUS.stops[x.k][4].includes(BS.route)).sort((a, b) => a.d - b.d);
+  let rows = [];
+  const seen = new Set();
+  for (const c of cand) {
+    const s = BUS.stops[c.k];
+    if (s[3] === BS.home || seen.has(s[3])) continue;
+    seen.add(s[3]);
+    const r = choose(frontier(s[3], BS.home, W.slot), M.detour);
+    if (r) rows.push({name: s[0], lat: s[1], lng: s[2], node: s[3], d0: c.d, r});
+  }
+  rows.sort((a, b) => (a.r.dark - b.r.dark) || (a.r.worst - b.r.worst) || (a.r.len - b.r.len));
+  const names = new Set();
+  rows = rows.filter(x => !names.has(x.name) && names.add(x.name));
+  BS.rows = rows;
+  if (!rows.length) return;
+  const best = rows[0], near = rows.reduce((a, b) => (b.d0 < a.d0 ? b : a)), dn = darkDisp(near.r.edges, W.slot), db = darkDisp(best.r.edges, W.slot);
+  if (best !== near && dn - db >= 5) {
+    const dt = walkMin(best.r.len) - walkMin(near.r.len);
+    BS.msg = {t: `${best.name}에서 내리세요`,
+      s: `${db < 5 ? "집까지 사람 드문 구간이 없어요." : `사람 드문 구간이 ${km(dn)}에서 ${km(db)}로 줄어요.`} 가장 가까운 ${near.name}에서 내리면 사람 드문 구간 ${km(dn)}를 지나요. ${
+        Math.abs(dt) < 1 ? "걷는 시간은 비슷해요." : dt > 0 ? `대신 ${dt}분 더 걸어요.` : `걷는 시간도 ${-dt}분 줄어요.`}`};
+  } else {                              // 가장 가까운 정류장이 가장 낫거나, 더 나은 곳과 차이가 5m 미만 — 가까운 곳을 권한다
+    BS.sel = rows.indexOf(near);
+    BS.msg = {t: `가장 가까운 ${near.name}에서 내리면 돼요`, s: dn < 5 ? "집까지 사람 드문 구간이 없어요." : "다른 정류장에서 내려도 사람 드문 구간이 비슷해요."};
+  }
+}
+function busRun() {                     // 계산은 잠깐 걸린다 — 먼저 '찾는 중'을 보이고
+  BS.busy = true; renderBus();
+  setTimeout(() => { busCompute(); BS.busy = false; drawBus(true); renderBus(); }, 20);
+}
+function drawGraded(r, slot, layer) {   // 시간대 등급 색으로 길 하나(밤길 drawWalk 와 같은 그림)
+  const pts = r.nodes.map(ll);
+  L.polyline(pts, {color: "#fff", weight: 11, opacity: .95, interactive: false}).addTo(layer);
+  let g0 = null, seg = [];
+  const flush = () => { if (seg.length > 1) L.polyline(seg, {color: GRADE[g0][0], weight: 7, opacity: .96, interactive: false}).addTo(layer); };
+  r.edges.forEach((e, k) => {
+    const g = gradeOf(e, slot);
+    if (g !== g0 && seg.length) { flush(); seg = [seg[seg.length - 1]]; }
+    if (!seg.length) seg.push(pts[k]);
+    seg.push(pts[k + 1]); g0 = g;
+  });
+  flush();
+}
+function drawBus(fit) {
+  LY.walk.clearLayers(); LY.shops.clearLayers();
+  const rows = (BS.rows || []).slice(0, 5), cur = BS.rows && BS.rows[BS.sel];
+  rows.forEach(x => { if (x !== cur) L.polyline(x.r.nodes.map(ll), {color: "#5f6368", weight: 4, opacity: .5, dashArray: "6 8", interactive: false}).addTo(LY.walk); });
+  if (cur) { drawGraded(cur.r, W.slot, LY.walk); accDraw(accOn(cur.r.edges), LY.walk); }
+  rows.concat(cur && !rows.includes(cur) ? [cur] : []).forEach(x => {
+    L.marker([x.lat, x.lng], {icon: poiIcon("🚌", "bus" + (x === cur ? " on" : ""))}).bindPopup(`<b>${esc(x.name)}</b><br>집까지 걸어서 ${walkMin(x.r.len)}분 · 사람 드문 구간 ${
+      darkTxt(darkDisp(x.r.edges, W.slot))}`).on("click", () => { BS.sel = BS.rows.indexOf(x); drawBus(); renderBus(); }).addTo(LY.walk);
+  });
+  if (BS.home != null) L.marker(ll(BS.home), {icon: pin("집", "e"), interactive: false}).addTo(LY.walk);
+  if (fit) { const p = rows.flatMap(x => x.r.nodes.map(ll)); if (p.length) fitTo(p); else if (BS.home != null) map.setView(ll(BS.home), 15); }
+}
+function openBus() {
+  const h = home();
+  Object.assign(BS, {on: true, home: h ? h.i : null, route: null, rows: null, sel: 0, msg: null, wantHome: !h});
+  W.want = null; LYQ.clearLayers(); map.closePopup();
+  if (h) setBusHome(h.i); else { drawBus(); renderBus(); toast("지도에서 집(버스에서 내려 걸어갈 곳)을 누르세요", 3600); }
+}
+function setBusHome(i) {
+  BS.home = i; BS.wantHome = false; $("toast").classList.remove("on");   // '집을 누르세요' 안내는 고른 뒤엔 지도만 가린다
+  const r = busNear().routes;
+  BS.route = r.includes(BS.route) ? BS.route : (r.length ? r[0] : null);
+  if (BS.route == null) { BS.rows = null; drawBus(true); renderBus(); return; }
+  busRun();
+}
+function closeBus() { BS.on = false; BS.rows = null; LY.walk.clearLayers(); drawWalk(); renderWalk(); }
+function renderBus() {
+  let h = `<div class="hint">🚌 막차, 어디서 내릴까요?</div>`;
+  if (BS.home == null || BS.wantHome) {
+    h += `<p class="sub">지도에서 집(버스에서 내려 걸어갈 곳)을 누르세요. 위 검색으로 동 · 역을 찾아도 돼요. 같은 버스의 집 근처 정류장 중
+      어디서 내리면 집까지 사람이 다니는 길로 가는지 알려 드려요.</p>
+      <div class="btns">${BS.home != null ? `<button class="btn ghost" id="bKeep">그대로 두기</button>` : ""}<button class="btn line" id="bBack">처음으로</button></div>`;
+  } else {
+    const rs = busNear().routes, isHome = home() && home().i === BS.home;
+    h += `<div class="ptbox"><div class="pts"><button class="pt" id="bHome"><i class="e"></i>집 <span>${esc(placeName(BS.home))}</span></button></div></div>`;
+    if (!rs.length) h += `<p class="sub">집 근처 ${km(M.bus_walk_max_m)} 안에 서는 버스가 없어요. 집을 바꿔 보세요.</p>`;
+    else {
+      const r = BUS.routes[BS.route];
+      h += `${timeHtml()}<div class="lab2">타는 버스 <small>집 근처에 서는 버스만</small></div>
+        <div class="row scroll">${rs.map(k => `<button class="chip ${k === BS.route ? "on" : ""}" data-route="${k}">${esc(BUS.routes[k][0])}번</button>`).join("")}</div>
+        <p class="note" style="text-align:left;margin:2px 0 6px">${esc(r[1])} → ${esc(r[2])} · 첫차 ${esc(r[3])} · <b>막차 ${esc(r[4])}</b>(출발 정류장 기준 — 내 정류장에는 더 늦게 와요)${
+          r[5] ? ` · 평일 약 ${r[5]}분 간격` : ""}</p>`;
+      if (BS.busy) h += `<p class="sub"><span class="spin"></span>정류장마다 집까지 길을 찾는 중…</p>`;
+      else if (!BS.rows || !BS.rows.length) h += `<p class="sub">이 버스 정류장에서 집까지 이어지는 길을 찾지 못했어요.</p>`;
+      else {
+        h += `<div class="rcard pick"><div class="t"><h4>${esc(BS.msg.t)}</h4><span class="big">${walkMin(BS.rows[BS.sel].r.len)}분</span></div><div class="mut">${esc(BS.msg.s)}</div></div>
+          <div class="lab2">정류장별 <small>누르면 지도에 그 길을 보여 드려요</small></div>${BS.rows.slice(0, 6).map((x, k) => `<div class="rcard opt ${k === BS.sel ? "pick" : ""}" data-stop="${k}" role="button" tabindex="0">
+            <div class="t"><h4>${esc(x.name)}</h4><span class="big">${walkMin(x.r.len)}분</span></div>
+            <div class="mut">${km(x.r.len)} · 사람 드문 구간 ${darkTxt(darkDisp(x.r.edges, W.slot))}${x.r.worst >= 5 ? ` · 가장 길게 이어지는 곳 ${km(x.r.worst)}` : ""}</div>${accLine(accOn(x.r.edges).length)}</div>`).join("")}
+          <div class="btns"><button class="btn" id="bWalk">이 정류장에서 집까지 길 보기</button></div>`;
+      }
+    }
+    h += `<div class="btns">${isHome ? "" : `<button class="btn ghost" id="bSave">🏠 이곳을 집으로 등록</button>`}<button class="btn line" id="bBack">처음으로</button></div>
+      <p class="note">버스 노선 · 첫차 · 막차 · 배차 간격은 국토교통부 버스정보(2026년 9월)예요. 걷는 길은 밤길과 같은 '추천 경로' 기준이고, ${REAL ? "사람이 다니는 정도는 통신 유동인구 실데이터예요." : "사람이 다니는 정도는 가상 데이터예요."}</p>`;
+  }
+  $("sheetBody").innerHTML = h;
+  const B = $("sheetBody"), on = (id, f) => { const x = $(id); if (x) x.onclick = f; };
+  on("bBack", closeBus);
+  on("bKeep", () => { BS.wantHome = false; renderBus(); });
+  on("bHome", () => { BS.wantHome = true; renderBus(); toast("지도에서 집(버스에서 내려 걸어갈 곳)을 누르세요", 3200); });
+  on("bSave", () => { store.set(KEY_HOME, {i: BS.home, name: placeName(BS.home)}); homeName(); toast("집으로 등록했어요 · 다음부터 막차 · 집으로에 바로 써요", 3200); renderBus(); });
+  on("bWalk", () => {                   // 고른 정류장 → 집, 밤길 길 카드 세 개로
+    const x = BS.rows[BS.sel]; BS.on = false; BS.rows = null;
+    W.s = x.node; W.e = BS.home; W.want = null; W.front = W.base = W.best = W.routes = null; LY.walk.clearLayers(); drawWalk(); compute();
+  });
+  B.querySelectorAll("[data-route]").forEach(b => { b.onclick = () => { BS.route = +b.dataset.route; busRun(); }; });
+  B.querySelectorAll("[data-stop]").forEach(b => { b.onclick = () => { BS.sel = +b.dataset.stop; drawBus(); renderBus(); }; });
+  B.querySelectorAll("[data-night]").forEach(b => { b.onclick = () => { W.slot = slotOf(+b.dataset.night, M.slots[W.slot][1]); busRun(); }; });
+  B.querySelectorAll("[data-hour]").forEach(b => { b.onclick = () => { W.slot = slotOf(M.slots[W.slot][0], +b.dataset.hour); busRun(); }; });
   placeFabs();
 }
 
@@ -443,7 +611,97 @@ function ordered(list) {                // 낮: 골목이 짧은 순(같으면 �
 const RP = M.run_pick || {minutes: [15, 30, 45, 60], default: 30, window: 0.3, n: 3, max_laps: 2};
 // view — 'pick'(몇 분 달릴지 고르고 추천 3개, #28) · 'list'(코스 전체)
 const R = {tab: "drawing", sel: null, T: null, dn: initDn(), view: "pick", min: RP.default};
+/* ── 러닝 길찾기(#43, 사용자 요청 — 밤길처럼 출발 · 도착을 정하면 달리기 좋은 길을 먼저, 추천 코스는 그 아래) ──
+   밤길과 같은 규칙(우회 예산 δ 안에서 '피할 구간'이 가장 짧은 길, RUN_ROUTE_OPTIONS). 가중치를 새로 만들지 않는다 —
+   피할 구간 = 차가 다니는 길(차 없는 길 밖). 해 진 시간대의 '추천 러닝 길'만 '또는 그 시간대 사람 드문 구간 · 산길 · 농로'(합집합) */
+const RRO = M.run_route_options || {fast: 0, rec: 0.2, carfree: 0.4};
+const RUN_OPT = [{k: "rec", t: "추천 러닝 길"}, {k: "fast", t: "빠른 길"}, {k: "carfree", t: "차 없는 길 우선"}];
+const RR = {s: null, e: null, want: null, routes: null, best: null, opt: "rec", round: false};
+function runSparse(e, key) { const band = typeof key === "string" ? RUNG[key] : null; return band ? band[e] === 1 : gradeOf(e, key) === 1; }
+function runBad(kind, dn) {             // 간선마다 피할 구간 0/1 — kind 'rec' · 'carfree', dn 시간대(없으면 지금 칩)
+  dn = dn || R.dn;
+  const bad = new Uint8Array(E), key = isBand(dn) ? dn : nightSlot();
+  const dark = dn === "night" || (isBand(dn) && bandDark(dn));
+  for (let e = 0; e < E; e++) {
+    let b = ROAD[e] !== 0;
+    if (!b && kind === "rec" && dn !== "day") b = runSparse(e, key) || (dark && TRAIL[e] === 1);
+    bad[e] = b ? 1 : 0;
+  }
+  return bad;
+}
+function runStats(edges) {              // 카드에 보일 값 — 길이 · 차 다니는 길 · 사람 드문 구간(낮이 아닐 때) · 보행 사고 잦았던 곳
+  const key = runKey(); let L = 0, car = 0, sp = 0;
+  for (const e of edges) { const l = LEN[e]; L += l; if (ROAD[e] !== 0) car += l; if (R.dn !== "day" && runSparse(e, key)) sp += l; }
+  return {L, car, sp, acc: accOn(edges).length};
+}
+function computeRun() {
+  if (RR.s == null || RR.e == null) return;
+  if (RR.s === RR.e) { toast("출발과 도착이 같은 곳이에요 · 한 바퀴 코스는 아래 추천 코스를 보세요", 3600); return; }
+  const slot = nightSlot(), fRec = frontier(RR.s, RR.e, slot, runBad("rec"));
+  if (!fRec.length) { RR.routes = RR.best = null; toast("두 곳을 잇는 길을 찾지 못했어요"); drawRun(true); renderRun(); return; }
+  const fCar = R.dn === "day" ? fRec : frontier(RR.s, RR.e, slot, runBad("carfree"));
+  const same = (a, b) => a && b && a.edges.length === b.edges.length && a.edges.every((x, k) => x === b.edges[k]);
+  const fast = fRec[0], rec = choose(fRec, RRO.rec), cf = choose(fCar, RRO.carfree);
+  RR.routes = {fast, rec: same(rec, fast) ? fast : rec, carfree: same(cf, fast) ? fast : same(cf, rec) ? rec : cf};   // 같은 길은 카드 하나로
+  RR.best = RR.routes[RR.opt] || RR.routes.rec;
+  renderRun(); drawRun(true);                                          // 시트를 먼저 — 지도 맞춤이 새 시트 높이를 피하게
+}
+function setRunPoint(which, i) {
+  RR[which] = i; if (RR.want === which) RR.want = null; RR.routes = RR.best = null; LYQ.clearLayers();
+  R.view = "pick"; R.sel = null;
+  if (RR.s != null && RR.e != null) computeRun(); else { drawRun(); renderRun(); }
+}
+function runRouteHtml() {
+  if (!RR.routes) {
+    if (RR.s == null && RR.e == null) return `<p class="sub">지도를 누르고 '여기서 출발'을 고르거나 위에서 검색하세요. 도착까지 정하면 차가 다니지 않는 길 위주로 달리기 좋은 길을 찾아 드려요.</p>`;
+    return `<p class="sub">${RR.s == null ? "지도에서 출발할 곳을 누르고 '여기서 출발'을 고르세요." : "지도에서 도착할 곳을 누르고 '여기로 도착'을 고르세요."}</p>
+      <div class="btns"><button class="btn ghost" id="rReset">처음으로</button></div>`;
+  }
+  const groups = [];
+  for (const o of RUN_OPT) {
+    const r = RR.routes[o.k]; if (!r) continue;
+    const g = groups.find(x => x.r === r);
+    if (g) { g.keys.push(o.k); g.names.push(o.t); } else groups.push({keys: [o.k], names: [o.t], r});
+  }
+  const f = RR.routes.fast, mul = RR.round ? 2 : 1, ft = runStats(f.edges);
+  const cards = groups.map(g => {
+    const r = g.r, t = runStats(r.edges), on = g.keys.includes(RR.opt), dm = runMin(t.L * mul) - runMin(ft.L * mul);
+    return `<div class="rcard opt ${on ? "pick" : ""}" data-ropt="${g.keys[0]}" role="button" tabindex="0">
+      <div class="t"><h4>${g.names.join(" · ")}</h4><span class="big">${runMin(t.L * mul)}분</span></div>
+      <div class="mut">${km(t.L * mul)}${RR.round ? " · 왕복" : ""} · 차 다니는 길 ${darkTxt(t.car * mul)}${R.dn !== "day" ? ` · 사람 드문 구간 ${darkTxt(t.sp * mul)}` : ""}</div>
+      <div class="mut">${r === f ? "가장 짧은 길이에요" : `빠른 길보다 ${dm > 0 ? dm + "분 더 달리고" : "거의 같은 시간에"}, 차 다니는 길은 ${darkTxt(Math.max(0, ft.car - t.car) * mul)} 줄어요`}</div>${accLine(t.acc)}</div>`;
+  }).join("");
+  return `<div class="lab2">어떤 길로 달릴까요? <small>1km ${paceTxt()} 기준</small></div>${cards}
+    <div class="legend"><span><i class="sw" style="background:#0f9d58"></i>차 없는 길</span><span><i class="sw" style="background:#f29900"></i>차 다니는 길</span>${
+      groups.length > 1 ? `<span><i class="sw" style="background:#5f6368;opacity:.6"></i>다른 길</span>` : ""}</div>
+    <div class="row"><button class="chip ${RR.round ? "on" : ""}" id="round">↩ 왕복으로 달리기</button><span class="lab">${RR.round ? "갔던 길로 돌아와요" : ""}</span></div>
+    <div class="btns"><button class="btn line" id="rReset">처음부터 다시</button></div>`;
+}
+function drawRunRoute(fit) {            // 러닝 길 — 차 없는 길 초록 · 차 다니는 길 주황, 고르지 않은 길은 회색 점선
+  const all = [];
+  if (RR.routes && RR.best) {
+    new Set(Object.values(RR.routes).filter(r => r && r !== RR.best)).forEach(r =>
+      L.polyline(r.nodes.map(ll), {color: "#5f6368", weight: 4, opacity: .5, dashArray: "6 8", interactive: false}).addTo(LY.run));
+    const pts = RR.best.nodes.map(ll);
+    L.polyline(pts, {color: "#fff", weight: 11, opacity: .95, interactive: false}).addTo(LY.run);
+    let g0 = null, seg = [];
+    const flush = () => { if (seg.length > 1) L.polyline(seg, {color: g0 ? "#f29900" : "#0f9d58", weight: 7, opacity: .96, interactive: false}).addTo(LY.run); };
+    RR.best.edges.forEach((e, k) => {
+      const g = ROAD[e] !== 0;
+      if (g !== g0 && seg.length) { flush(); seg = [seg[seg.length - 1]]; }
+      if (!seg.length) seg.push(pts[k]);
+      seg.push(pts[k + 1]); g0 = g;
+    });
+    flush();
+    accDraw(accOn(RR.best.edges), LY.run);
+    Object.values(RR.routes).forEach(r => { if (r) r.nodes.forEach(n => all.push(ll(n))); });
+  }
+  if (RR.s != null) L.marker(ll(RR.s), {icon: pin("출발"), interactive: false}).addTo(LY.run);
+  if (RR.e != null) L.marker(ll(RR.e), {icon: pin("도착", "e"), interactive: false}).addTo(LY.run);
+  if (fit && all.length) fitTo(all);
+}
 const badges = () => store.get(KEY_BADGE, {});
+const dayTxt = s => { const p = String(s || "").split("-"); return p.length === 3 ? `${+p[1]}월 ${+p[2]}일` : String(s || ""); };   // 뱃지 칸이 좁아 날짜를 짧게(#51)
 const courseColor = c => c.type === "drawing" ? "#6f42c1" : "#0f9d58";
 const dim = c => c.trail_pct != null && c.trail_pct >= (M.trail_note ?? 1) * 100;   // 산길 · 농로 비중 — 밤 불빛 안내(RUN_TRAIL_NOTE)
 // 시민 화면에는 비율(%)을 내놓지 않는다 — 말로 바꾼다(기억: 시민 화면은 통계표가 아니다)
@@ -508,6 +766,7 @@ function drawRun(fit) {
     if (fit) fitTo(c.path);
     return;
   }
+  if (R.view === "pick" && (RR.s != null || RR.e != null)) { drawRunRoute(fit); return; }   // 러닝 길찾기 중이면 그 길만(#43)
   const list = R.view === "pick" ? recs(R.min).map(r => r.c) : COURSES.filter(x => x.type === R.tab), all = [];
   list.forEach(x => {
     L.polyline(x.path, {color: "#fff", weight: 7, opacity: .9, interactive: false}).addTo(LY.run);
@@ -560,12 +819,15 @@ function recs(minutes) {
   return out;
 }
 function pickHtml() {
-  if (!COURSES.length) return `<h3>러닝</h3><p class="sub">러닝 코스 자료가 아직 없어요.</p>`;
-  const bd = badges(), got = COURSES.filter(c => bd[c.id]).length, rs = recs(R.min);
-  return `<div style="display:flex;justify-content:space-between;align-items:center"><h3>러닝</h3><button class="chip" id="myBadges">내 뱃지 ${got}/${COURSES.length}</button></div>
-    <div class="row"><span class="lab">몇 분 달릴 거예요?</span>${RP.minutes.map(m => `<button class="chip ${m === R.min ? "on" : ""}" data-min="${m}">${m >= 60 ? "1시간" : m + "분"}</button>`).join("")}</div>
-    ${dnRowHtml(false)}
+  const bd = badges(), got = COURSES.filter(c => bd[c.id]).length;
+  const top = `<div style="display:flex;justify-content:space-between;align-items:center"><h3>러닝</h3>${COURSES.length ? `<button class="chip" id="myBadges">내 뱃지 ${got}/${COURSES.length}</button>` : ""}</div>
+    <div class="lab2">어디서 달릴까요? <small>출발 · 도착을 정하면 달리기 좋은 길을 찾아 드려요</small></div>
+    ${ptsHtml(RR)}${dnRowHtml(false)}${runRouteHtml()}`;                // 러닝 길찾기가 먼저(#43), 추천 코스는 그 아래
+  if (!COURSES.length) return top;
+  const rs = recs(R.min);
+  return `${top}<div class="sep"></div>
     <div class="lab2">추천 코스 <small>시연용 예시 · 1km ${paceTxt()} 기준</small></div>
+    <div class="row"><span class="lab">몇 분 달릴 거예요?</span>${RP.minutes.map(m => `<button class="chip ${m === R.min ? "on" : ""}" data-min="${m}">${m >= 60 ? "1시간" : m + "분"}</button>`).join("")}</div>
     ${rs.map(r => `<div class="course rec ${bd[r.c.id] ? "got" : ""}" data-id="${esc(r.c.id)}"><div class="ic">${shapeSvg(r.c, 40, bd[r.c.id] ? "#0f9d58" : courseColor(r.c))}</div>
       <div class="tx"><b>${esc(r.c.name)}</b><div class="mut">${r.laps > 1 ? `${r.laps === 2 ? "두" : r.laps} 바퀴 · ` : ""}약 ${r.min}분 · ${km(r.c.length_m * r.laps)} · ${esc(r.c.dong || "")}</div>
         <div class="why">${r.why}</div>${tagsHtml(r.c, r.t)}</div>
@@ -628,7 +890,7 @@ function detailHtml(c) {
     <div style="display:flex;gap:12px;align-items:center;margin:10px 0 4px"><div style="width:58px;height:58px;border-radius:14px;background:#eef3fb;display:grid;place-items:center;flex:none">${shapeSvg(c, 46, courseColor(c))}</div>
       <div><h3 style="margin:0">${esc(c.name)}</h3><div class="sub" style="margin:2px 0 0">${c.type === "drawing" ? "드로잉 런" : "차 없는 길"} · ${esc(c.dong || "")}에서 출발 · ${c.loop === false ? "왕복 코스" : "한 바퀴 코스"}</div></div></div>
     <div class="kv"><div><b>${km(c.length_m)}</b><span>거리</span></div><div><b>${runMin(c.length_m)}분</b><span>달리기(1km ${paceTxt()})</span></div><div><b>${t.free < 1 ? "없음" : km(t.free)}</b><span>차 없는 길</span></div></div>
-    ${factsHtml(c)}${bd ? `<p class="sub"><b style="color:#0f9d58">${esc(bd.at)} 완주${bd.demo ? " (시연)" : ""} — 뱃지를 받았어요.</b></p>` : ""}
+    ${factsHtml(c)}${bd ? `<p class="sub"><b style="color:#0f9d58">${esc(dayTxt(bd.at))} 완주${bd.demo ? " (시연)" : ""} — 뱃지를 받았어요.</b></p>` : ""}
     <div class="btns"><button class="btn" id="go">이 코스 달리기</button></div>
     <div class="btns"><button class="btn ghost" id="demo">시연: 완주한 것으로 보기</button></div>
     <p class="note">'이 코스 달리기'를 누르면 휴대폰 GPS로 달린 길을 기록해, 코스의 ${Math.round(M.run_done.cover * 100)}% 이상을 ${M.run_done.r_m}m 안으로 지나면 완주 뱃지를 드려요. 기록은 이 휴대폰 안에만 남아요.</p>`;
@@ -645,7 +907,20 @@ function renderRun() {
   $("sheetBody").innerHTML = R.T ? trackHtml() : R.sel ? detailHtml(R.sel) : R.view === "pick" ? pickHtml() : listHtml();
   const B = $("sheetBody"), on = (id, f) => { const x = $(id); if (x) x.onclick = f; };
   B.querySelectorAll("[data-tab]").forEach(b => { b.onclick = () => { R.tab = b.dataset.tab; drawRun(true); renderRun(); }; });
-  B.querySelectorAll("[data-dn]").forEach(b => { b.onclick = () => { R.dn = b.dataset.dn; if (R.view === "pick" && !R.sel) drawRun(true); renderRun(); }; });
+  B.querySelectorAll("[data-dn]").forEach(b => { b.onclick = () => {
+    R.dn = b.dataset.dn;
+    if (R.view === "pick" && !R.sel && RR.s != null && RR.e != null) { computeRun(); return; }   // 시간대가 바뀌면 러닝 길도 다시(#43)
+    if (R.view === "pick" && !R.sel) drawRun(true); renderRun();
+  }; });
+  B.querySelectorAll("[data-ropt]").forEach(b => { b.onclick = () => { if (!RR.routes) return; RR.opt = b.dataset.ropt; RR.best = RR.routes[RR.opt]; drawRun(); renderRun(); }; });
+  B.querySelectorAll("[data-want]").forEach(b => { b.onclick = () => {
+    RR.want = RR.want === b.dataset.want ? null : b.dataset.want; renderRun();
+    if (RR.want) toast(`지도에서 ${RR.want === "s" ? "출발" : "도착"}할 곳을 누르거나 위에서 검색하세요`, 3000);
+  }; });
+  on("swap", () => { const t = RR.s; RR.s = RR.e; RR.e = t; RR.want = null; RR.routes = RR.best = null;
+    if (RR.s != null && RR.e != null) computeRun(); else { drawRun(); renderRun(); } });
+  on("round", () => { RR.round = !RR.round; renderRun(); });
+  on("rReset", () => { RR.s = RR.e = RR.want = RR.routes = RR.best = null; LYQ.clearLayers(); map.closePopup(); drawRun(true); renderRun(); });
   B.querySelectorAll("[data-min]").forEach(b => { b.onclick = () => { R.min = +b.dataset.min; drawRun(true); renderRun(); }; });
   B.querySelectorAll(".course").forEach(el => { el.onclick = () => selectCourse(el.dataset.id); });
   on("allCourses", () => { R.view = "list"; drawRun(true); renderRun(); });
@@ -722,7 +997,7 @@ function showBadges() {
   const bd = badges(), list = COURSES.slice().sort((a, b) => (a.type === b.type ? 0 : a.type === "drawing" ? -1 : 1));
   modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>내 뱃지 · ${list.filter(c => bd[c.id]).length}/${list.length}</h3>
     ${list.length ? `<div class="badges">${list.map(c => `<div class="badge ${bd[c.id] ? "" : "off"}" data-id="${esc(c.id)}"><div class="b">${shapeSvg(c, 40, bd[c.id] ? "#0f9d58" : "#16325c")}</div>${esc(c.name)}<small>${
-      bd[c.id] ? esc(bd[c.id].at) + (bd[c.id].demo ? " · 시연" : "") : km(c.length_m)}</small></div>`).join("")}</div>` : "<p class='sub'>러닝 코스 자료가 아직 없어요.</p>"}
+      bd[c.id] ? esc(dayTxt(bd[c.id].at)) + (bd[c.id].demo ? " · 시연" : "") : km(c.length_m)}</small></div>`).join("")}</div>` : "<p class='sub'>러닝 코스 자료가 아직 없어요.</p>"}
     <p class="note">뱃지는 이 브라우저에만 저장돼요. 뱃지를 누르면 그 코스로 가요.</p>`);
   $("modalBody").querySelectorAll(".badge").forEach(el => {
     el.onclick = () => { closeModal(); const c = COURSES.find(x => x.id === el.dataset.id); if (!c) return; R.tab = c.type; setMode("run"); selectCourse(c.id); };
@@ -731,23 +1006,29 @@ function showBadges() {
 function showGuide() {
   const nd = COURSES.filter(c => c.type === "drawing").length;
   modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>이용 안내</h3>
-    <p><b>밤길</b> — 지도에서 출발 · 도착을 차례로 누르면 길을 세 가지로 보여 드려요. <b>빠른 길</b>은 가장 짧은 길,
+    <p><b>밤길</b> — 지도를 누르거나 역 · 동을 검색해 출발 · 도착을 정하면 길을 세 가지로 보여 드려요. <b>빠른 길</b>은 가장 짧은 길,
       <b>추천 경로</b>는 조금만 더 걸어 사람이 드문 구간을 줄인 길, <b>사람 많은 길 우선</b>은 더 걷더라도 사람이 드문 구간이 가장 적은 길이에요.
       요일 · 시각에 따라 길이 달라져요. 길 색이 진할수록 그 시각에 사람이 많이 다니는 길이에요.</p>
-    <p><b>러닝</b> — 몇 분 달릴지 고르면 코스 세 개를 추천해 드려요(지금 시간에 맞는 코스 · 드로잉 런 · 차 없는 길).
+    <p><b>막차, 어디서 내릴까</b> — 집을 정하고 타는 버스를 고르면, 그 버스의 집 근처 정류장 중 어디서 내려야 집까지 사람이 다니는 길로 가는지 알려 드려요.</p>
+    <p><b>러닝</b> — 출발 · 도착을 정하면 차가 다니지 않는 길 위주로 달리기 좋은 길을 찾아 드려요. 몇 분 달릴지 고르면 코스 세 개도 추천해 드려요(지금 시간에 맞는 코스 · 드로잉 런 · 차 없는 길).
       달린 길이 지도에 그림이 되는 '드로잉 런' ${nd}개와 '차 없는 길' 코스가 있고, 완주하면 뱃지를 드려요.</p>
     <p>이 앱은 사람이 다니는 길과 문 연 가게를 기준으로 길을 고를 뿐, 범죄가 나는 곳인지는 알려 주지 않아요.</p>
-    <p class="note">${REAL ? `내부 시연판이에요 — 사람이 다니는 정도는 통신 유동인구 실데이터(${esc(monthsTxt())})예요. 가게 영업 여부는 확인하지 못했어요.`
-                            : "시연판이에요 — 사람이 다니는 정도와 가게 영업 여부는 가상 데이터예요."}</p>`);
+    <p class="note">${REAL ? `내부 시연판이에요 — 사람이 다니는 정도는 통신 유동인구 실데이터(${esc(monthsTxt())})예요. ${CARD ? "문 연 가게는 카드 결제 실데이터로 본 평소 영업이에요." : "가게 영업 여부는 확인하지 못했어요."}`
+                            : "시연판이에요 — 사람이 다니는 정도와 길 계산에 쓴 가게 영업은 가상 데이터예요. 실제 운영 판에서는 이 값을 안산시 민간데이터(통신 유동인구 · 카드 결제)로 계산하도록 만들었어요. 지도에 보이는 가게는 실제 가게(상가정보 · 인허가로 확인)지만 영업 시간은 몰라요."}</p>`);
 }
+const SHOPS_OK = `2026년 6월 · 9월 판에 다 있고 지방행정 인허가(LOCALDATA${M.shops_asof ? `, ${esc(M.shops_asof)} 기준` : ""})에 폐업 기록이 없는 곳`;   // #46
 function showSources() {
   modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>자료 출처</h3><ol>
     <li>길 — OpenStreetMap 보행망(© OpenStreetMap contributors, ODbL)</li>
     ${REAL ? `<li>사람이 다니는 정도 — 안산시 민간데이터: 통신 50m 유동인구(DS-032) · 100m 거주인구(DS-082) · 이동수단(DS-008), ${esc(monthsTxt())}.
         등급으로만 보여 주고, 사는 사람이 적은 칸은 그 칸 값을 쓰지 않고 주변 칸 값으로 채워요(길 찾기에도 같은 값). <b>내부 시연용</b> — 공개 전 확인이 필요해요</li>
-      <li>가게 이름 · 위치 — 소상공인시장진흥공단 상가(상권)정보 · 영업 여부는 모름(카드 결제 자료의 위치가 없어요)</li>`
-    : `<li>사람이 다니는 정도 · 가게 영업 — 안산시 민간데이터(통신 · 카드) 규격을 따라 만든 <b>가상 데이터</b>. 실제 분포가 아닙니다</li>
-      <li>가게 이름 · 위치 — 소상공인시장진흥공단 상가(상권)정보</li>`}
+      ${CARD ? `<li>가게 영업 — 안산시 민간데이터: 카드 1시간 결제(DS-054) · 카드사 블록 경계, ${esc(monthsTxt())}. 그 요일 · 시각 밤의 절반 넘게 결제가 있었던
+        편의점 · 주유소 · PC방을 '문 연 가게'로 봐요(결제 건수 · 금액은 쓰지 않아요). 한 카드사 자료라 결제가 없던 가게도 열었을 수 있어요</li>
+      <li>가게 이름 · 위치 — 소상공인시장진흥공단 상가(상권)정보에서 같은 구역 안 같은 업종 가게 중 ${SHOPS_OK}. 그런 가게가 없으면 구역 가운데에 '이 구역 어딘가'로 보여요</li>`
+      : `<li>가게 이름 · 위치 — 소상공인시장진흥공단 상가(상권)정보 · 영업 여부는 모름(카드 결제 자료의 위치가 없어요)</li>`}`
+    : `<li>사람이 다니는 정도 · 길 계산에 쓴 가게 영업 — 안산시 민간데이터(통신 · 카드) 규격을 따라 만든 <b>가상 데이터</b>. 실제 분포가 아닙니다</li>
+      <li>지도의 가게(편의점 · 주유소 · PC방) — 소상공인시장진흥공단 상가(상권)정보 중 ${SHOPS_OK}. 영업 시간은 몰라요</li>`}
+    <li>버스 노선 · 정류장 · 첫차 · 막차 · 배차 간격 — 국토교통부 버스정보(TAGO, 2026-09-16 받음). 막차는 출발 정류장 시각이에요</li>
     <li>지구대 · 파출소 — OpenStreetMap</li>
     <li>역 — 코레일 · OpenStreetMap / 행정동 — 통계청 SGIS</li>
     <li>러닝 코스 — OpenStreetMap 보행망으로 계산${M.courses_built ? ` (${esc(M.courses_built)})` : ""}. 차도 옆 보도는 OpenStreetMap 에 따로 그려진 곳만 알아요</li>
@@ -756,14 +1037,19 @@ function showSources() {
     <p><b>안산시 공식 서비스가 아닙니다.</b> 서비스 아이디어를 보여 주는 시연판이에요. 담당자용 분석 화면(보안등 대조 · 개선 우선 구간)은 따로 있어요.</p>
     <p class="note">만든 날 ${esc(M.built)}</p>`);
 }
+/* 바탕지도(#51) — 시민에게는 고르기만. 인증키 넣기는 관리용으로 접어 둔다(앱에 키가 들어 있으면 시민이 볼 일이 없다) */
 function showBaseSet() {
-  modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>바탕지도 설정</h3>
-    <p>${M.vworld_key ? "이 앱에는 브이월드(국토교통부) 지도가 들어 있어요. 다른 인증키를 쓰려면 아래에 넣으세요." :
-      "키가 없어도 OpenStreetMap 바탕으로 볼 수 있어요. 브이월드(국토교통부) 인증키를 넣으면 브이월드 일반 · 야간 지도로 바뀌어요."}</p>
+  const keyUi = `<p class="sub" style="margin-top:8px">${M.vworld_key ? "이 앱에는 브이월드(국토교통부) 지도가 들어 있어요. 다른 인증키를 쓰려면 아래에 넣으세요." :
+      "브이월드(국토교통부) 인증키를 넣으면 브이월드 일반 · 야간 지도로 바뀌어요."}</p>
     <ol><li>vworld.kr → 오픈API → 인증키 발급 — 배경지도(WMTS)도 쓰도록 신청</li><li>서비스 URL: <b>${esc(location.origin)}</b></li></ol>
     <input type="text" id="vk" value="${esc(store.raw(KEY_VW))}" placeholder="${M.vworld_key ? "비워 두면 앱에 들어 있는 지도를 써요" : "브이월드 인증키 붙여넣기"}">
     <div class="btns"><button class="btn" id="vSave">저장하고 다시 열기</button><button class="btn ghost" id="vDel">키 지우기</button></div>
-    <p class="note">여기 넣은 키는 이 브라우저에만 저장돼요. 지금 바탕: ${BASES.some(b => b.vw) ? "브이월드" : "OpenStreetMap"}</p>`);
+    <p class="note">여기 넣은 키는 이 브라우저에만 저장돼요.</p>`;
+  modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>바탕지도</h3>
+    <div class="basepick">${BASES.map((b, k) => `<button class="${k === baseI ? "on" : ""}" data-base="${k}">${esc(b.d || b.t)}</button>`).join("")}</div>
+    <p class="sub">지도 오른쪽 아래 [${esc(BASES[baseI].t)}] 단추를 눌러도 차례로 바뀌어요. 고른 지도는 이 휴대폰에 기억해 둬요. OSM = OpenStreetMap(누구나 함께 만드는 세계 지도)</p>
+    <details class="adv"${store.raw(KEY_VW) || !M.vworld_key ? " open" : ""}><summary>관리용 · 지도 인증키</summary>${keyUi}</details>`);
+  $("modalBody").querySelectorAll("[data-base]").forEach(b => { b.onclick = () => { setBase(+b.dataset.base); showBaseSet(); }; });
   $("vSave").onclick = () => { store.put(KEY_VW, $("vk").value.trim()); location.reload(); };
   $("vDel").onclick = () => { store.put(KEY_VW, ""); location.reload(); };
 }
@@ -787,7 +1073,8 @@ function showInstall() {
     <ol class="steps"><li><b>안드로이드 · 크롬</b> — 오른쪽 위 ⋮ → '앱 설치' 또는 '홈 화면에 추가'</li>
       <li><b>아이폰 · 사파리</b> — 아래 공유 버튼 → '홈 화면에 추가'</li>
       <li><b>PC · 크롬 / 엣지</b> — 주소창 오른쪽 설치 아이콘 → '설치'</li></ol>`}
-    <p class="note">휴대폰에 설치하려면 이 앱이 인터넷 주소(https)로 올라가 있어야 해요. 지금 시연판은 이 PC에서만 열려요.</p>`);
+    <p class="note">${location.protocol === "https:" ? "설치해도 위치 · 뱃지 · 우리 집은 이 휴대폰 안에만 저장돼요."
+      : `휴대폰에 설치하려면 https 인터넷 주소로 열어야 해요. 지금은 이 PC 주소(${esc(location.host)})로 열려 있어요.`}</p>`);
 }
 document.querySelectorAll("[data-go]").forEach(el => {
   el.onclick = ev => { ev.preventDefault(); drawer(false); ({badges: showBadges, guide: showGuide, base: showBaseSet, sources: showSources, home: showHome, install: showInstall})[el.dataset.go](); };
@@ -806,11 +1093,9 @@ function pick(h) {
   qres.classList.remove("on"); q.value = h.t; q.blur();
   if (h.course) { const c = COURSES.find(x => x.id === h.course); R.tab = c.type; setMode("run"); selectCourse(c.id); return; }
   map.setView([h.lat, h.lng], h.k === "동" ? 15 : 17);
-  if (S.mode !== "walk") return;
-  const sp = snap(h.lat, h.lng);
-  L.popup({maxWidth: 240}).setLatLng([h.lat, h.lng]).setContent(`<div class="pop"><b>${esc(h.t)}</b><br><span style="color:#6b7280">${esc(h.s || "")}</span>
-    <div class="btns"><button class="btn" data-pt="s">여기서 출발</button><button class="btn ghost" data-pt="e">여기로 도착</button></div></div>`).openOn(map);
-  setTimeout(() => document.querySelectorAll(".pop [data-pt]").forEach(b => { b.onclick = () => { map.closePopup(); setPoint(b.dataset.pt, sp.i); }; }), 0);
+  if (S.mode === "run" && (R.T || R.sel)) return;
+  if (S.mode === "walk" && BS.on) { if (BS.wantHome) setBusHome(snap(h.lat, h.lng).i); return; }   // 막차(#47) — 검색은 집 고르기에만
+  askPoint(snap(h.lat, h.lng).i, h.t, h.s || "", [h.lat, h.lng]);      // 지도 누름과 같은 고르기 창(#42) — 칸을 먼저 골랐으면 바로 그 칸으로
 }
 document.addEventListener("click", e => { if (!$("search").contains(e.target)) qres.classList.remove("on"); });
 
@@ -857,7 +1142,8 @@ setMode("walk");
   const ob = $("ob"); if (!ob || store.get(KEY_OB, false)) return;
   ob.hidden = false;
   const done = () => { ob.hidden = true; store.set(KEY_OB, true); };
-  $("obGo").onclick = () => { done(); locate(q => map.setView(q, Math.max(map.getZoom(), 15)), () => toast("위치를 받지 못했어요 · 지도에서 출발할 곳을 눌러도 돼요", 3600)); };
+  $("obGo").onclick = () => { done(); locate(q => { if (AREA.contains(q)) map.setView(q, Math.max(map.getZoom(), 15)); else toast(OUTSIDE, 3600); },
+    () => toast("위치를 받지 못했어요 · 지도에서 출발할 곳을 눌러도 돼요", 3600)); };
   $("obSkip").onclick = done;
 })();
 // 설치형 웹앱(#31) — 앱 파일을 저장해 인터넷이 끊겨도 열리게(지도 바탕은 저장하지 않음). https 또는 이 PC(localhost)에서만
@@ -867,7 +1153,9 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localho
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !window.__swReload) { window.__swReload = true; location.reload(); } });
 }
 addEventListener("offline", () => toast("인터넷이 끊겼어요 · 지도 바탕이 안 보일 수 있어요", 3600));
+{ const sp = $("splash"); if (sp) { sp.classList.add("off"); setTimeout(() => sp.remove(), 400); } }   // 불러오는 화면(#51) — 여기까지 오면 앱이 다 된 것
 // 점검용(헤드리스 브라우저 시험) — 화면 동작과 같은 함수
 window.APP = {frontier, choose, snap, dijkstra, stats, when, slotOf, setPoint, setMode, selectCourse, startRun, W, R, M, ll, COURSES,
-              map, setBase, LY, accOn, cstats, nightSlot, goHome, showOpenShops, gradeOf};   // 점검 · 화면 예시 캡처용(#25 · #26 · #31)
+              map, setBase, LY, accOn, cstats, nightSlot, goHome, showOpenShops, gradeOf, askPoint, placeName, RR, runBad, setRunPoint,
+              BS, BUS, openBus, setBusHome, busCompute, closeBus};   // 점검 · 화면 예시 캡처용(#25 · #26 · #31)
 })();

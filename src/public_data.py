@@ -433,6 +433,138 @@ def sunset_table(year):
 
 
 # ══ 빌드 ═══════════════════════════════════════════════════════════
+# ══ 심야 가게 확인(#46) — 시민 앱 가게 핀은 '지금도 있는' 가게만 ══════════════════
+# 2안 pipeline/verify_shops.py 의 맞추는 법(같은 건물 + 이름)을 옮겼다. 다른 점: 편의점 상표 이름을 맞춰 부른다(CU = 씨유 …),
+# 업종은 앵커 3종만(편의점 ↔ 휴게음식점 업태 '편의점' · PC방 ↔ 인터넷컴퓨터게임시설제공업 · 주유소 ↔ 석유판매업 업태 '주유소').
+LIC_OPEN = "영업/정상"
+LIC_OF = {"편의점": ("rest_cafes", "편의점"), "PC방": ("pc_bangs", None), "주유소": ("oil_retailers", "주유소")}
+ROAD_RE = re.compile(r"(상록구|단원구)\s+(\S+?(?:로|길))\s*(\d+(?:-\d+)?)")
+JIBUN_RE = re.compile(r"(상록구|단원구)\s+(\S+?동\d?가?)\s+(?:산\s*)?(\d+(?:-\d+)?)")
+BRAND = [(r"씨유|c\.u\.?|cu", "씨유"), (r"지에스\s*25|gs\s*25|지에스이십오|엘지\s*25|lg\s*25", "지에스25"), (r"세븐\s*-?\s*일레븐|7\s*-?\s*eleven|세븐일레븐", "세븐일레븐"),
+         (r"이마트\s*24|emart\s*24", "이마트24"), (r"미니스톱|ministop", "미니스톱"), (r"지에스칼텍스|gs칼텍스", "지에스칼텍스"),
+         (r"에스케이|sk", "에스케이"), (r"에스오일|s-?oil", "에스오일")]
+GENERIC_RE = re.compile(r"편의점|주유소|셀프|피시방|pc방|pc|피씨방|게임|안산|상록|단원|본오|고잔|중앙|원곡|선부|초지|와동|사동|월피|성포|반월|부곡|호수|"
+                        r"이동|일동|신길|백운|해양|대부|[a-z]+")
+BRANCH_RE = re.compile(r"\s*\S{1,8}점$")
+PUNCT_RE = re.compile(r"[\s()\[\]·.,&'\-_/]")
+BRANDS = sorted({to for _, to in BRAND})
+
+
+def _road_key(a):
+    m = ROAD_RE.search(a or "")
+    return f"{m.group(1)}|{m.group(2)}|{m.group(3)}" if m else ""
+
+
+def _jibun_key(a):
+    m = JIBUN_RE.search(a or "")
+    return f"{m.group(1)}|{m.group(2)}|{m.group(3)}" if m else ""
+
+
+def _variants(name):
+    n = re.sub(r"\(주\)|주식회사|㈜|\(유\)|유한회사", "", (name or "").lower())
+    for pat, to in BRAND:
+        n = re.sub(pat, to, n)
+    out = {n, re.sub(r"\([^)]*\)", "", n)} | {p for p in re.findall(r"\(([^)]*)\)", n) if not p.strip().endswith("점")}
+    out |= {BRANCH_RE.sub("", v) for v in list(out)}
+    return {PUNCT_RE.sub("", v) for v in out} - {""}
+
+
+def _brands(name):
+    n = (name or "").lower()
+    for pat, to in BRAND:
+        n = re.sub(pat, to, n)
+    return {b for b in BRANDS if b in n}
+
+
+def _lcs(a, b):
+    prev = [0] * (len(b) + 1)
+    for ca in a:
+        cur = [0]
+        for j, cb in enumerate(b):
+            cur.append(prev[j] + 1 if ca == cb else max(prev[j + 1], cur[j]))
+        prev = cur
+    return prev[-1]
+
+
+def _name_score(a, b):
+    """2안 verify_shops.name_score 와 같은 규칙(품으면 1.0 · 흔한 낱말 뺀 고유 부분이 품으면 0.9 · 고유 부분 두 글자 이상 같을 때만 글자 순서 겹침).
+    더한 것 두 가지(#46): 둘 다 상표가 있는데 다르면 0 · 흔한 낱말을 빼면 빈 이름은 건너뜀."""
+    ba, bb = _brands(a), _brands(b)
+    if ba and bb and not (ba & bb):          # 같은 건물의 다른 상표(세븐일레븐 폐업 → 씨유 개업)는 다른 가게
+        return 0.0
+    best = 0.0
+    for x in _variants(a):
+        for y in _variants(b):
+            if not GENERIC_RE.sub("", x) or not GENERIC_RE.sub("", y):   # 'PC방(적발 …)' 처럼 흔한 낱말뿐인 이름은 맞추지 않는다
+                continue
+            if x == y or (min(len(x), len(y)) >= 3 and (x in y or y in x)):
+                return 1.0
+            dx, dy = GENERIC_RE.sub("", x), GENERIC_RE.sub("", y)
+            if min(len(dx), len(dy)) >= 3 and (dx in dy or dy in dx):
+                best = max(best, 0.9)
+            if _lcs(dx, dy) >= 2:
+                best = max(best, 2 * _lcs(x, y) / (len(x) + len(y)))
+    return best
+
+
+def night_shops():
+    """심야 앵커(prep.ANCHOR — 편의점 · 주유소 · PC방, EXCLUDE_DONG 제외) 가게를 두 가지로 확인한다.
+    ① 상가정보 2026-06 판과 2026-09 판에 같은 상가업소번호로 다 있다(석 달 뒤에도 등록돼 있음)
+    ② 같은 건물 · 같은 이름의 인허가 신고가 '영업/정상'이면 open, 신고가 있는데 모두 폐업 · 취소면 closed, 못 찾으면 not_found
+    시민 앱에 싣는 것(show) = ① 이고 closed 가 아닌 가게. not_found 는 '없는 가게'가 아니라 '신고 대장에서 못 찾음'(편의점은 휴게음식점 신고를 안 한 곳이 많다)."""
+    from prep import ANCHOR
+    p6, p9 = RAW / "상가정보_안산_202606.csv", RAW / "상가정보_안산_202609.csv"
+    if not (p6.exists() and p9.exists()):
+        log("    [ ] 상가정보 두 판이 없어 심야 가게 확인을 건너뜀 — python src/collect_public.py shops")
+        return None
+    s6, s9 = (pd.read_csv(p, dtype=str, encoding="utf-8-sig").fillna("") for p in (p6, p9))
+    keep = lambda s: s[s["상권업종소분류명"].isin(ANCHOR) & ~s["행정동명"].isin(PM.EXCLUDE_DONG.value)]   # noqa: E731
+    a6, a9 = keep(s6), keep(s9)
+    ids6 = set(a6["상가업소번호"])
+    at6 = a6.drop_duplicates("상가업소번호").set_index("상가업소번호")[["경도", "위도"]]   # 실데이터 판 앵커 자리(6월판 좌표)와 맞추려고
+    lic, stamps = {}, []
+    for biz, (slug, upte) in LIC_OF.items():
+        f = RAW / f"인허가_{slug}_3930000.csv"
+        if not f.exists():
+            raise SystemExit(f"[X] {f.name} 가 없습니다 — python src/collect_public.py localdata (확인 없이 가게를 싣지 않는다)")
+        d = read_csv(f).fillna("")
+        stamps += [str(d[c].max())[:10] for c in ("최종수정시점", "데이터갱신시점") if c in d.columns]
+        if upte:
+            d = d[d["업태구분명"] == upte]
+        d = d.assign(rk=d["도로명주소"].map(_road_key), jk=d["지번주소"].map(_jibun_key))
+        lic[biz] = d
+    asof = max(stamps)
+    rows = []
+    for r in a9.itertuples(index=False):
+        d = lic[r.상권업종소분류명]
+        rk, jk = _road_key(r.도로명주소), _jibun_key(r.지번주소)
+        cand = d[((d["rk"] == rk) & (rk != "")) | ((d["jk"] == jk) & (jk != ""))]
+        names = [r.상호명, f"{r.상호명} {r.지점명}".strip()]
+        sc = [max(_name_score(n, x) for n in names) for x in cand["사업장명"]]
+        hit = cand.assign(score=sc)
+        hit = hit[hit["score"] >= 0.7]
+        live = hit[hit["영업상태명"] == LIC_OPEN]
+        res = "open" if len(live) else ("closed" if len(hit) else "not_found")
+        nm = r.상호명 if (not r.지점명 or r.지점명 in r.상호명) else f"{r.상호명} {r.지점명}"
+        rows.append({"id": r.상가업소번호, "name": nm, "biz": r.상권업종소분류명, "dong": r.행정동명,
+                     "lon": float(r.경도), "lat": float(r.위도), "in_both": r.상가업소번호 in ids6, "lic": res,
+                     "lon6": float(at6.at[r.상가업소번호, "경도"]) if r.상가업소번호 in ids6 else np.nan,
+                     "lat6": float(at6.at[r.상가업소번호, "위도"]) if r.상가업소번호 in ids6 else np.nan,
+                     "lic_name": (live if len(live) else hit)["사업장명"].iloc[0] if len(hit) else ""})
+    out = pd.DataFrame(rows)
+    out["show"] = out["in_both"] & (out["lic"] != "closed")
+    out["lic_asof"] = asof
+    t = {b: {"9월판": int((g := out[out.biz == b]).shape[0]), "6월판에도": int(g.in_both.sum()), "인허가 영업": int((g.lic == "open").sum()),
+             "인허가 폐업만": int((g.lic == "closed").sum()), "인허가 못 찾음": int((g.lic == "not_found").sum()), "싣는다": int(g.show.sum())}
+         for b in sorted(ANCHOR)}
+    note("night_shops", "심야 가게 확인 — 상가정보 6월 · 9월 판에 다 있고 인허가 '폐업만'이 아닌 가게만 시민 앱에 싣는다",
+         업종별=t, 앵커_6월판=len(a6), 앵커_9월판=len(a9), 앵커_6월판에만=len(ids6 - set(a9["상가업소번호"])), 인허가기준일=asof,
+         싣는다=int(out["show"].sum()), 두판모두인데폐업=int((out.in_both & (out.lic == "closed")).sum()))
+    out.to_csv(DER / "night_shops.csv", index=False, encoding="utf-8-sig")
+    log(f"    [v] night_shops.csv 9월판 앵커 {len(a9):,} → 싣는다 {int(out['show'].sum()):,} · {t}")
+    return out
+
+
 def build():
     if not available():
         raise SystemExit(f"[X] {RAW} 에 원본이 없습니다 — 먼저 python src/collect_public.py")
@@ -493,6 +625,8 @@ def build():
                   "f22": F[0].round(4), "f23": F[1].round(4), "f24": F[2].round(4), "sidewalk": side}) \
       .to_csv(DER / "edge_public.csv", index=False, encoding="utf-8-sig")
     Acc.to_csv(DER / "accidents.csv", index=False, encoding="utf-8-sig")
+    log("[4] 심야 가게 확인(#46)")
+    night_shops()
     yr = int(S["month"].iloc[0][:4])
     REP["_sunset"] = {"year": yr, "latlon": [round(x, 4) for x in center_latlon()], "table": sunset_table(yr)}
     REP["_meta"] = {"built": datetime.date.today().isoformat(),

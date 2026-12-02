@@ -43,7 +43,7 @@ PROC = ROOT / "data" / "processed"
 PROTO = ROOT / "data" / "proto"
 SRC_APP = ROOT / "src" / "app"
 OUT = ROOT / "html" / "app"
-PORT = 8787                     # 밤길지도(#21)와 같은 주소 — 카카오 · 브이월드에 등록할 주소가 하나로 끝난다
+PORT = 8787                     # html/밤길앱_열기.bat 주소(이 PC). 밤길지도(#21 — #45 에서 보관)와 같이 쓰던 주소
 CAR_FREE = set(PM.RUN_CAR_FREE_HW.value)   # 러닝 코스 생성기(build_runs.py)와 같은 '차 없는 길' 정의
 TRAIL = set(PM.RUN_TRAIL_NOTE.value["classes"])   # 산길 · 오솔길 · 농로 · 임도 — 밤 기준(RUN_DAYNIGHT)에 쓴다
 STATIC = ("index.html", "app.css", "app.js", "manifest.webmanifest")   # + sw.js(판 번호를 넣어 쓴다) · icons/(그려서 만든다) — #31
@@ -104,6 +104,19 @@ def make_icons(d):
     draw(512, True, 1.0).save(d / "icon-512.png")
     draw(512, False, 0.8).save(d / "icon-maskable-512.png")
     draw(180, False, 0.9).convert("RGB").save(d / "apple-touch-icon.png")
+    # 링크 미리보기 그림(#51 — og:image, 1200×630). 글자는 넣지 않는다(글꼴이 PC 마다 달라 빌드가 갈린다) — 제목 · 설명은 메타 태그가 붙인다
+    W_, H_ = 1200, 630
+    gx = np.linspace(0, 1, W_)[None, :, None]
+    gy = np.linspace(0, 1, H_)[:, None, None]
+    t = np.clip(0.55 * gx + 0.45 * gy, 0, 1)
+    card = Image.fromarray((np.array([44, 85, 168]) * (1 - t) + np.array([11, 24, 56]) * t).astype(np.uint8), "RGB").convert("RGBA")
+    sh = Image.new("RGBA", (W_, H_), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([W_ // 2 - 170, H_ // 2 - 150, W_ // 2 + 190, H_ // 2 + 210], radius=80, fill=(0, 0, 0, 90))
+    from PIL import ImageFilter
+    card = Image.alpha_composite(card, sh.filter(ImageFilter.GaussianBlur(24)))
+    ic = draw(360, True, 1.0)
+    card.paste(ic, (W_ // 2 - 180, H_ // 2 - 180), ic)
+    card.convert("RGB").save(d / "og-card.png", optimize=True)
 
 
 def grade_codes(eact, thr, thr_hi, length):
@@ -327,18 +340,48 @@ def course_edges(G, courses):
         c["e"] = [key[(a, b) if a < b else (b, a)] for a, b in zip(n[:-1], n[1:])]
 
 
-def shops(src=PROTO):
-    """심야 업종 가게 블록(상가정보 이름 · 위치 — 공개)과 시간대별 '문 열었음'(임의값 결제의 과반 밤 규칙 ACTIVE_NIGHT_SHARE).
-    실데이터 판은 카드 블록 위치가 없어 영업 여부를 모른다(hours_known False — 화면이 '영업 여부 모름'으로 쓴다)."""
+NIGHT_SHOPS = ROOT / "data" / "public" / "derived" / "night_shops.csv"   # #46 — 상가정보 6월 · 9월 판 + 인허가로 확인한 가게
+
+
+def verified_shops():
+    """public_data.night_shops 결과 중 시민 앱에 싣는 가게(show). 없으면 멈춘다 — 확인하지 않은 가게 이름을 싣지 않는다."""
+    if not NIGHT_SHOPS.exists():
+        raise SystemExit(f"[X] {NIGHT_SHOPS.name} 가 없습니다 — py -3.12 src/collect_public.py shops localdata → py -3.12 src/public_data.py")
+    v = pd.read_csv(NIGHT_SHOPS, encoding="utf-8-sig")
+    return v[v["show"].astype(bool)].reset_index(drop=True)
+
+
+def shops(src=PROTO, real=False):
+    """가게 핀 [lat, lng, [이름…], 시간대 비트].
+    공개 판(#46): 확인한 가게(verified_shops)를 상가정보 자리 · 이름 그대로, 영업 시간은 모른다(비트 전부 1 · hours_known False).
+      예전에는 임의값 결제로 '문 연 가게'를 지어냈다 — 실제 가게 이름에 가짜 영업 시간을 붙이는 것이라 뺐다.
+    실데이터 판: 카드 결제로 본 (블록, 업종) 시간대 영업(#44). 가게 자리 중 확인 목록에 없는 가게는 이름을 싣지 않는다 —
+      같은 (블록, 업종)에 확인된 가게가 있으면 빼고, 없으면 블록 중심 '이 구역 어딘가' 한 곳으로 바꾼다."""
+    v = verified_shops()
+    if not real:
+        allb = (1 << len(NC.SLOTS)) - 1
+        return [[round(r.lat, 6), round(r.lon, 6), [str(r.name)], allb] for r in v.itertuples()], False
     ab = pd.read_csv(src / "anchor_blocks.csv", encoding="utf-8-sig")
     share = ab[[f"s{i}" for i in range(len(NC.SLOTS))]].to_numpy(float)
     known = bool(np.isfinite(share).any())
     openm = (share >= PM.ACTIVE_NIGHT_SHARE.value) if known else np.ones(share.shape, bool)
-    bits = (openm.astype(np.int64) << np.arange(len(NC.SLOTS))).sum(axis=1)
+    ab["bits"] = (openm.astype(np.int64) << np.arange(len(NC.SLOTS))).sum(axis=1)
+    if "pos" in ab.columns:
+        k = lambda biz, lon, lat: biz + "|" + lon.round(5).astype(str) + "|" + lat.round(5).astype(str)   # noqa: E731
+        vk = set(k(v["biz"], v["lon6"], v["lat6"]))
+        ab["ok"] = (ab["pos"] != "가게") | k(ab["biz"], ab["lon"], ab["lat"]).isin(vk)
+        grp = ((ab["pos"] == "가게") & ab["ok"]).groupby([ab["blk_cd"], ab["biz"]]).transform("any")   # 이 (블록, 업종)에 확인된 가게가 있나
+        lost = ab[~ab["ok"] & ~grp].drop_duplicates(["blk_cd", "biz"])
+        cen = pd.read_csv(src.parent / "raw" / "card_block_centroid.csv", encoding="utf-8-sig").set_index("blk_cd")
+        zone = lost.assign(pos="구역", lon=cen.loc[lost["blk_cd"], "lon"].to_numpy(), lat=cen.loc[lost["blk_cd"], "lat"].to_numpy(),
+                           names=(lost["biz"] + "(이 구역 어딘가)").to_numpy(), ok=True)
+        n0 = int((ab["pos"] == "가게").sum())
+        ab = pd.concat([ab[ab["ok"]], zone], ignore_index=True)
+        print(f"    가게 자리 {n0:,} → 확인된 가게 {int((ab['pos'] == '가게').sum()):,} · 구역으로 바꿈 {len(zone):,} (#46)")
     out = []
-    for r, b in zip(ab.itertuples(), bits):
+    for r in ab.itertuples():
         names = [s.strip() for s in str(r.names).split(" · ")] if isinstance(r.names, str) and r.names.strip() else []
-        out.append([round(r.lat, 6), round(r.lon, 6), names[:3], int(b)])
+        out.append([round(r.lat, 6), round(r.lon, 6), names[:3], int(r.bits)])
     return out, known
 
 
@@ -363,6 +406,46 @@ def police():
     return [[round(r.lat, 6), round(r.lon, 6), str(r.name), str(r.kind)] for r in pol.itertuples()]
 
 
+def bus_data(nodes, gi):
+    """막차 내릴 곳(#47 — Streamlit 시민 화면 검토의 proto_pages/bus.py 를 시민 앱으로 옮김).
+    TAGO 노선 · 정류장(공개 — 4안이 2026-09-16 받은 것의 사본, data/bus) + 평일 배차 간격(같은 날 4안 사본 tago_route_interval.csv, #47).
+    정류장은 proto_ui.bus 와 같은 규칙 — 안산 동 안 · '미정차' 제외. 가장 큰 연결요소의 보행망 지점(gi)에 붙이고 APP_SNAP_MAX_M 넘게 떨어지면 뺀다.
+    반환 {routes: [[번호, 기점, 종점, 첫차, 막차, 배차분|None]], stops: [[이름, lat, lng, 노드, [노선 번호…]]]} — 같은 정류장(nodeid)은 한 행."""
+    import geopandas as gpd
+    B = ROOT / "data" / "bus"
+    r = pd.read_csv(B / "tago_routes.csv", encoding="utf-8-sig", dtype=str)
+    s = pd.read_csv(B / "tago_route_stops.csv", encoding="utf-8-sig", dtype=str)
+    s = s[~s["nodenm"].str.contains("미정차", na=False)].copy()
+    s["lon"], s["lat"] = s["gpslong"].astype(float), s["gpslati"].astype(float)
+    d = gpd.read_file(PROC / "dong.geojson").to_crs(4326)
+    g = gpd.sjoin(gpd.GeoDataFrame(s, geometry=gpd.points_from_xy(s.lon, s.lat), crs=4326), d[["geometry"]], predicate="within")
+    s = pd.DataFrame(g.drop(columns=["geometry", "index_right"]))
+    iv = {}
+    p = B / "tago_route_interval.csv"
+    if p.exists():
+        t = pd.read_csv(p, encoding="utf-8-sig", dtype=str)
+        iv = {a: int(b) for a, b in zip(t["routeid"], t["intervaltime"]) if str(b).isdigit() and int(b) > 0}   # 0 = 모름
+    r = r[r["routeid"].isin(s["routeid"])].copy()
+    r["n"] = pd.to_numeric(r["routeno"].str.extract(r"(\d+)")[0], errors="coerce")
+    r = r.sort_values(["n", "routeno"]).reset_index(drop=True)
+    ridx = {a: k for k, a in enumerate(r["routeid"])}
+    routes = [[str(x.routeno), str(x.startnodenm), str(x.endnodenm), str(x.첫차), str(x.막차), iv.get(x.routeid)] for x in r.itertuples()]
+    ok = np.flatnonzero(gi)
+    tree = cKDTree(nodes[["x", "y"]].to_numpy(float)[ok])
+    from pyproj import Transformer
+    xs, ys = Transformer.from_crs(4326, 5179, always_xy=True).transform(s["lon"].to_numpy(), s["lat"].to_numpy())
+    dd, ii = tree.query(np.c_[xs, ys])
+    s["node"], s["off"] = ok[ii], dd
+    s = s[s["off"] <= PM.APP_SNAP_MAX_M.value]
+    stops = []
+    for nid, gg in s.groupby("nodeid", sort=True):
+        x = gg.iloc[0]
+        rs = sorted({ridx[a] for a in gg["routeid"] if a in ridx})
+        if rs:
+            stops.append([str(x.nodenm), round(float(x.lat), 6), round(float(x.lon), 6), int(x.node), rs])
+    return {"routes": routes, "stops": stops}
+
+
 def courses():
     p = PROC / "run_courses.json"
     if not p.exists():
@@ -382,11 +465,13 @@ def build(out=OUT, real=False):
     codes, levels = grade_codes(eact, thr, thr_hi, G.length)           # 시간대 × 간선, 행 우선 — 등급만(#38)
     lat = np.round(nodes["lat"].to_numpy() * 1e6).astype(np.int32)
     lng = np.round(nodes["lon"].to_numpy() * 1e6).astype(np.int32)
-    sh, hours_known = shops(REAL_PROTO if real else PROTO)
+    sh, hours_known = shops(REAL_PROTO if real else PROTO, real)
     run = courses()
     course_edges(G, run.get("courses", []))
     road, trail = road_class(edges)
     acc, acc_e, acc_years = ped_accidents(G, nodes)
+    gi = giant(G)
+    bus = bus_data(nodes, gi)                                           # 막차 내릴 곳(#47) — 공개 버스 자료, 두 판 같음
     hours = PM.NIGHT_HOURS.value
     import collect_api as CA                                            # 브이월드 바탕지도 키(#41 사용자 결정) — .env 에 있으면 앱에 넣는다.
     vkey = CA.load_env().get("VWORLD_KEY", "")                          # 지도 그림(WMTS)용 공개 키라 앱 파일에 실린다. 없으면 OpenStreetMap
@@ -396,19 +481,20 @@ def build(out=OUT, real=False):
             "slots": [list(s) for s in NC.SLOTS], "hours": hours,
             "thr": thr, "thr_hi": thr_hi, "act_levels": [float(x) for x in levels],
             "detour": PM.DETOUR.value, "alpha_grid": PM.ALPHA_GRID.value,
-            "walk_mps": PM.WALK_MPS.value, "hours_known": hours_known, "anchor_r_m": PM.ANCHOR_R_M.value,
+            "walk_mps": PM.WALK_MPS.value, "hours_known": hours_known, "shops_asof": str(verified_shops()["lic_asof"].iloc[0]), "anchor_r_m": PM.ANCHOR_R_M.value,
             "snap_max_m": PM.APP_SNAP_MAX_M.value, "route_options": PM.APP_ROUTE_OPTIONS.value, "run_pick": PM.RUN_PICK.value,
+            "run_route_options": PM.RUN_ROUTE_OPTIONS.value,
             "run_suggest": PM.RUN_SUGGEST.value,
             "run_pace": PM.RUN_PACE_MIN_KM.value, "run_done": PM.RUN_DONE.value, "trail_note": PM.RUN_TRAIL_NOTE.value["share"],
             "day_night": PM.RUN_DAYNIGHT.value, "sun": sun_table(datetime.date.today().year),
             "ped_acc": {"types": PM.PED_ACC.value["types"], "years": acc_years},
-            "n": int(G.n), "m": int(G.m), "courses_built": run.get("built"),
+            "n": int(G.n), "m": int(G.m), "courses_built": run.get("built"), "bus_walk_max_m": PM.BUS_WALK_MAX_M.value,
             **({"vworld_key": vkey} if vkey else {}),
         },
-        "lat": b64(lat), "lng": b64(lng), "giant": b64(giant(G)),
+        "lat": b64(lat), "lng": b64(lng), "giant": b64(gi),
         "u": b64(G.u.astype(np.int32)), "v": b64(G.v.astype(np.int32)), "len": b64(G.length.astype(np.float32)),
         "act2": b64(pack2(codes)), "road": b64(road), "trail": b64(trail), "acc_edge": b64(acc_e), "acc": acc,
-        "shops": sh, "police": police(), "places": places(nodes), "courses": run.get("courses", []),
+        "shops": sh, "police": police(), "places": places(nodes), "courses": run.get("courses", []), "bus": bus,
     }
     mstats = None
     if real:                                                            # 실데이터 판 — 화면 등급(가림 · 합침) · 출처 · 자정 주의

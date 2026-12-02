@@ -24,18 +24,24 @@ KEEP = [
     "src/collect_public.py", "src/public_data.py", "src/validate_public.py", "src/collect_api.py", ".env.example",
     "tests/test_proto.py", "tests/test_alloc.py", "tests/test_public.py", "tests/test_collect_api.py",
     "tests/test_private.py",                       # 배포 차단 시험(실데이터 화면 시험은 실데이터가 없으면 건너뜀)
-    "src/build_map.py", "src/map_template.html", "tests/test_map.py", "html",   # 밤길지도(#21) — 공개 자료만
-    "src/build_app.py", "src/app", "src/build_runs.py", "tests/test_app.py",   # 시민용 웹 지도 앱(#24) — 임의값 판 · 공개 자료만
+    "html", "src/build_app.py", "src/app", "src/build_runs.py", "tests/test_app.py",   # 시민용 웹 지도 앱(#24) — 임의값 판 · 공개 자료만
+    # 밤길지도(#21 · build_map · map_template · test_map)는 #45 에서 보관으로 옮겼다 — 같은 내용은 담당자 화면 '보안등 대조'
     "data/processed", "data/proto", "data/synthetic", "data/base", "data/bus", "data/geocode", "data/public",
     "data/raw/overpass_쿼리.txt", "data/raw/overpass_건물.txt",
 ]
 
 PAGES_INDEX = """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>안산 밤길 — 시연판</title><meta http-equiv="refresh" content="0; url=html/app/"></head>
+<title>안산 밤길</title>
+<meta name="description" content="밤에 걷고 달리는 길을 함께 골라 드려요 — 사람 다니는 길 · 문 연 가게 · 막차 내릴 곳. 시연판(사람 수는 가상 데이터) · 안산시 공식 서비스 아님">
+<meta property="og:type" content="website"><meta property="og:url" content="https://ph3kim-source.github.io/ansan-night-walk/">
+<meta property="og:title" content="안산 밤길"><meta property="og:description" content="밤에 걷고 달리는 길을 함께 골라 드려요 — 사람 다니는 길 · 문 연 가게 · 막차 내릴 곳 (시연판)">
+<meta property="og:image" content="https://ph3kim-source.github.io/ansan-night-walk/html/app/icons/og-card.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<link rel="icon" type="image/png" href="html/app/icons/icon-192.png">
+<meta http-equiv="refresh" content="0; url=html/app/"></head>
 <body style="font-family:sans-serif;padding:24px">
 <p><a href="html/app/">안산 밤길 시민 앱으로 이동</a> (시연판 · 가상 데이터 · 안산시 공식 서비스 아님)</p>
-<p><a href="html/%EC%95%88%EC%82%B0_%EB%B0%A4%EA%B8%B8%EC%A7%80%EB%8F%84.html">안산 밤길지도</a></p>
 </body></html>
 """
 
@@ -46,28 +52,31 @@ README = """# 안산 밤길 — 시연판
 
 ⚠️ 사람 수 · 카드 결제 · 이동 값은 가상 데이터입니다. 안산시 민간데이터(통신 · 카드 · 신용)
 규격(파일명 · 컬럼명 · 코드값)을 따라 임의로 만든 값이며 실제 분포가 아닙니다. 안산시 공식 서비스가 아닙니다.
-보안등(안산시 2022-12) · 역 시간대별 하차(코레일) · 지구대 위치(OpenStreetMap)는 공개 실데이터입니다
+보행망 · 버스 · 가게 위치 · 지구대 · 보행 사고 다발지 · 보안등(안산시 2022-12) · 역 시간대별 하차(코레일)는 공개 실데이터입니다
 (`python src/collect_public.py` → `python src/public_data.py`). CCTV · 비상벨은 공개된 일부만 있어 지도에 표시만 합니다.
 
 ## 바로 열어 보기
 
 **https://ph3kim-source.github.io/ansan-night-walk/** — 시민용 웹 지도 앱(시연판 · 가상 데이터)이 열립니다.
 휴대폰에서는 이 주소를 연 뒤 브라우저 메뉴의 '홈 화면에 추가'로 앱처럼 설치할 수 있습니다(설치형 웹앱).
-밤길지도는 `html/안산_밤길지도.html` 입니다.
 
 ## 둘러보기
 
 **시민용 웹 지도 앱** — `html/app/` (밤길앱_열기.bat 또는 아래 명령)
-- 밤길: 지도에서 출발 · 도착을 누르면 길을 세 가지(추천 경로 · 빠른 길 · 사람 많은 길 우선)로 보여 줍니다.
+- 밤길: 지도를 누르거나 역 · 동을 검색해 출발 · 도착을 정하면 길을 세 가지(추천 경로 · 빠른 길 · 사람 많은 길 우선)로 보여 줍니다.
   추천 경로는 조금만 더 걸어 사람이 드문 구간을 줄인 길입니다. 요일 · 시각을 고를 수 있습니다.
-- 러닝: 몇 분 달릴지 고르면 그 시간에 맞는 코스 3개를 '이런 분께'와 함께 추천합니다.
+- 막차, 어디서 내릴까: 집을 정하고 타는 버스를 고르면, 그 버스의 집 근처 정류장 중 어디서 내려야 집까지
+  사람 드문 구간이 짧은지 알려 줍니다(버스 노선 · 첫차 · 막차 · 배차 간격은 국토교통부 버스정보).
+- 심야 가게: 편의점 · 주유소 · PC방 887곳 — 상가정보 두 판과 지방행정 인허가로 확인한 실제 가게입니다(영업 시간은 모름).
+- 러닝: 출발 · 도착을 정하면 차가 다니지 않는 길 위주로 달리기 좋은 길을 찾고,
+  몇 분 달릴지 고르면 그 시간에 맞는 코스 3개를 '이런 분께'와 함께 추천합니다.
   달린 길이 지도에 그림이 되는 드로잉 런 12개(고래 · 토끼 · 고양이 · 물고기 · 거북이 · 공룡 · 꽃게 · 포도 · 갈매기 · 초승달 · 별 · 하트)와
   차가 다니지 않는 길 위주 코스 8개(산길 · 농로가 많은 코스는 밤에 어두울 수 있다고 알림). 휴대폰 GPS로 완주하면 뱃지(기록은 휴대폰 안에만).
   코스 목록은 낮 · 밤 기준이 다르고, 어르신 · 어린이 보행 사고가 잦았던 곳(도로교통공단)을 지나면 알립니다.
   코스는 시연용 예시입니다 — 운영할 때는 주민이 추천한 길을 담당자가 직접 확인한 뒤 올리는 방식을 생각하고 있습니다.
 - 경로 계산은 브라우저 안에서 합니다(서버 없음).
 
-**담당자 화면(Streamlit)** — 보안등 대조 · 개선 우선 구간, 시민 화면 검토(밤길 · 막차), 데이터 출처
+**담당자 화면(Streamlit)** — 보안등 대조 · 개선 우선 구간, 데이터 출처
 
 ## 로컬 실행
 
@@ -148,7 +157,7 @@ TEXT_SUFFIX = (".py", ".html", ".md", ".txt", ".toml", ".example")
 def text_leaks(root=ROOT, keep=None):
     """민간 실데이터로 잰 값이 공유 파일의 글자(코드 · 주석 · 문구)에 들어 있는가 → [(파일, 값)] (#22).
     값 목록은 data/real/share_block.txt — 실데이터가 있는 PC 에만 있고 공유본에는 안 실린다. 없으면 볼 것이 없다.
-    data/ · html/ 은 숫자 표라 오탐이 많아 보지 않는다(html 지도는 tests/test_map.py 가 공개 자료만인지 본다)."""
+    data/ · html/ 은 숫자 표라 오탐이 많아 보지 않는다(html/app 은 build_app.world() 가 임의값 판만 읽고 tests/test_app.py 가 확인한다)."""
     root = pathlib.Path(root)
     keep = KEEP if keep is None else keep
     blk = root / "data" / "real" / "share_block.txt"

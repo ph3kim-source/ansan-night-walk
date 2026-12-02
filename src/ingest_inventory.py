@@ -8,7 +8,9 @@
 ★ 임의값이 아닌 입력의 결과는 data/real/proto 에 쓴다(#19). data/proto 는 공유본(GitHub 공개) · 드라이브 앱에 실리므로
   민간 실데이터가 들어가면 안 된다 — build_share.py · build_app_folders.py 도 ingest_report 의 _meta.synthetic 을 보고 거부한다.
   화면은 환경변수 NIGHT_DATA=real 일 때 data/real/proto 를 읽는다(`시연_실데이터.bat`).
-  카드 블록 좌표표가 없으면(실물) DS-054 · 048 은 지도에 못 올리고 앵커를 상가정보(공개) 심야 업종 위치로 대신한다.
+  카드 블록 좌표표가 없으면 DS-054 · 048 은 지도에 못 올리고 앵커를 상가정보(공개) 심야 업종 위치로 대신한다(#19).
+  실데이터 판의 좌표표는 카드사 블록 경계(SHP)에서 `py -3.12 src/stage_blocks.py` 로 만든다(#44) — 그러면 앵커를 (블록, 업종)마다
+  '그 요일 · 시각 밤의 과반에 결제가 있었나'로 판정하고, 자리는 블록 안 같은 업종 상가정보 가게 자리(없으면 블록 중심)로 맞춘다.
 
 ★ 이 파일은 실데이터가 와도 그대로 쓰는 코드다. 그래서 인벤토리 품질 주의사항을 전부 여기서 처리한다.
   Q-21 소수·지수 표기 → float 명시 파싱, 반올림 안 함      Q-22 cp949
@@ -19,6 +21,7 @@
 출력 (화면은 이것만 읽는다 — 원자료 행은 화면에 닿지 않는다, CLAUDE.md §6)
   terms.npz          (28 시간대 × 셀) R 주민 보행 · V 방문 결제 · A_d 문 연 앵커까지 거리
   anchor_blocks.csv  앵커 블록 좌표 · 시간대별 '문 연다' 비율 · DS-048 가맹점 수 · 상가 이름(실데이터)
+                     — 실데이터 판(#44)은 자리 한 곳에 한 행(blk_cd · biz · pos 가게/구역)
   dong_curve.csv     DS-014 동 × 0~23시 내국인 20~54세 평시 곡선 (대민개방 — 시민 화면 표출용)
   walk_share.csv     DS-008 동 × 시각 도보 비중
   od_night.csv       동 OD × 시간대 밤 도보 귀가 통행 (DS-004 × DS-001)
@@ -311,6 +314,7 @@ def mask_cells(res):
 
 
 def has_blocks():
+    """블록코드 → 좌표 표가 있는가. 임의값 세계는 임의 규칙 표, 실데이터 판은 카드사 블록 경계(#44 — src/stage_blocks.py 가 만든다)."""
     return bool(list(RAW.glob("card_block_centroid*.csv")))
 
 
@@ -336,33 +340,107 @@ def public_anchors(cells):
 
 
 # ══ 3. 카드 — 방문 결제 V · 문 연 앵커 A_d (DS-054) + 가맹점 실재 (DS-048) ═══════════
+# 카드 앵커 소분류 → 상가정보(공개) 업종 이름(prep.ANCHOR) — 블록 안 같은 업종 가게 자리를 찾을 때 쓴다(#44). 실물 PC방 이름은 '인터넷PC방'(#20)
+ANCHOR_BIZ = {"편의점": "편의점", "주유소": "주유소", "PC방": "PC방", "인터넷PC방": "PC방"}
+
+
 def load_blocks():
-    """블록코드 → 좌표. ★ 실물에는 이 표가 없다(params.CARD_BLOCK_XY, C등급)."""
-    b = pd.read_csv(find("card_block_centroid")[0], encoding="cp949")
+    """블록코드 → 좌표(params.CARD_BLOCK_XY). 임의값 세계는 임의 규칙 표, 실데이터 판은 카드사 블록 경계의 중심(#44 — src/stage_blocks.py).
+    블록코드는 앞자리 0 이 빠진 값이 섞여 있어 정수로 맞춘다."""
+    f = find("card_block_centroid")[0]
+    b = pd.read_csv(f, encoding=encoding_of(f))
+    b["blk_cd"] = b["blk_cd"].astype(np.int64)
     g = gpd.GeoDataFrame(b, geometry=gpd.points_from_xy(b.lon, b.lat), crs=4326).to_crs(5179)
     b["x"], b["y"] = g.geometry.x.to_numpy(), g.geometry.y.to_numpy()
     return b.set_index("blk_cd")
 
 
-def term_card(cells, blocks):
+def load_shapes():
+    """카드사 블록 경계 폴리곤(#44) — 실데이터 판에만 있다(src/stage_blocks.py). 임의값 세계는 None(블록 중심만 쓴다)."""
+    hits = sorted(RAW.glob("card_block_shape*.geojson"))
+    if not hits:
+        return None
+    g = gpd.read_file(hits[0]).to_crs(5179)
+    g["blk_cd"] = g["blk_cd"].astype(np.int64)
+    return g.set_index("blk_cd")
+
+
+def anchor_locations(share, blocks, shapes):
+    """실데이터 판(#44) — (블록, 앵커 업종)마다 지도 위 자리를 정한다. 카드 결제는 '어느 블록에서 언제'만 알고 블록 안 어디인지는 모른다.
+    같은 블록 경계 안에 같은 업종의 상가정보(공개) 가게가 있으면 그 가게 자리(여럿이면 한 곳에 한 행 — 시간대 비율은 같은 값),
+    없으면 블록 중심 한 곳(이름 없이 '이 구역 어딘가'). 큰 블록(공장 · 단지)은 중심이 가게와 수백 m 떨어질 수 있어서다.
+    share: (blk_cd, biz) × 28 시간대 '결제가 있었던 밤의 비율'. 반환: 자리 행(blk_cd · biz · pos · x · y · lon · lat · names · dong) +
+    행마다 share 행 번호(at) — 시간대 비율은 부르는 쪽이 붙인다(반올림 전 값으로 판정하려고)."""
+    a = pd.read_csv(PROC / "anchors.csv", encoding="utf-8-sig")
+    a = a[a["kind"] == "앵커"].reset_index(drop=True)
+    g = gpd.GeoDataFrame(a, geometry=gpd.points_from_xy(a["lon"], a["lat"]), crs=4326).to_crs(5179)
+    j = gpd.sjoin(g, shapes[["geometry"]].reset_index(), predicate="within", how="left")
+    j = j[~j.index.duplicated()]                                       # 두 블록 경계 위의 점은 한 블록에만
+    j = j[j["blk_cd"].notna()]
+    pts = pd.DataFrame({"blk_cd": j["blk_cd"].astype(np.int64).to_numpy(), "biz": j["biz"].to_numpy(),
+                        "x": j.geometry.x.to_numpy(), "y": j.geometry.y.to_numpy(),
+                        "lon": j["lon"].to_numpy(), "lat": j["lat"].to_numpy(),
+                        "names": (j["name"].astype(str) + "(" + j["biz"].astype(str) + ")").to_numpy(),
+                        "dong": j["dong"].to_numpy()})
+    key = pd.DataFrame({"blk_cd": share.index.get_level_values(0).astype(np.int64),
+                        "biz": share.index.get_level_values(1), "at": np.arange(len(share))})
+    hit = key.merge(pts, on=["blk_cd", "biz"], how="inner").assign(pos="가게")
+    rest = key[~key["at"].isin(hit["at"])]
+    bb = blocks.loc[rest["blk_cd"].to_numpy()]
+    zone = rest.assign(pos="구역", x=bb["x"].to_numpy(), y=bb["y"].to_numpy(), lon=bb["lon"].to_numpy(),
+                       lat=bb["lat"].to_numpy(), names=(rest["biz"] + "(이 구역 어딘가)").to_numpy(),
+                       dong=bb["dong"].to_numpy() if "dong" in bb.columns else "")
+    loc = pd.concat([hit, zone], ignore_index=True).sort_values(["at", "x", "y"], kind="stable").reset_index(drop=True)
+    pk = pts.merge(key, on=["blk_cd", "biz"], how="left")
+    act = share.to_numpy() >= PM.ACTIVE_NIGHT_SHARE.value
+    f23, t01 = NC.slot_index(4, 23), NC.slot_index(1, 1)
+    at = pk["at"].to_numpy()
+    ok = ~np.isnan(at)
+    ai = at[ok].astype(int)
+    note("anchor_where", "앵커 자리 — 같은 블록 안 같은 업종 상가정보 가게 자리, 없으면 블록 중심(#44)",
+         블록업종=len(share), 자리행=len(loc), 가게자리=int((loc["pos"] == "가게").sum()),
+         구역중심=int((loc["pos"] == "구역").sum()),
+         상가정보앵커=len(a), 블록안=len(pts), 같은업종_밤결제블록안=int(ok.sum()),
+         그중_금23시문연=int(act[ai, f23].sum()), 그중_화01시문연=int(act[ai, t01].sum()))
+    return loc
+
+
+def term_card(cells, blocks, shapes=None):
+    """shapes(블록 경계)가 있으면 실데이터 판(#44) — 앵커 판정을 (블록, 업종)마다 하고 자리를 상가정보 가게 자리로 맞춘다(anchor_locations).
+    없으면 임의값 세계 — 블록 단위 · 블록 중심(예전 그대로)."""
     log("\n[3] 카드 — DS-054 블록 × 1시간 (비개방) · DS-048 가맹점 (개방)")
     use = ["ta_ymd", "admi_cty_no", "blk_cd", "card_tpbuz_nm_2", "card_tpbuz_nm_3", "hour", "cnt"]
-    c = read("tbsh_gyeonggi_agrde_1tm", usecols=use, lower=True,
+    t = {"원행": 0, "안산": 0, "남은행": 0, "시각": set()}
+
+    def keep(d):                                                       # 조각마다 안산 · 밤 4시각만 — 실물은 6개월 3천만 행이 넘는다(#44)
+        t["원행"] += len(d)
+        d = d[ansan(d["admi_cty_no"])]
+        t["안산"] += len(d)
+        t["시각"].update(d["hour"].unique().tolist())
+        m = d["hour"].astype(int).isin(NIGHT).to_numpy()
+        t["남은행"] += int(m.sum())
+        return d[m]
+
+    c = read("tbsh_gyeonggi_agrde_1tm", usecols=use, lower=True, keep=keep,
              dtype={"ta_ymd": str, "admi_cty_no": str, "hour": str, "cnt": float, "blk_cd": np.int64})
-    n0 = len(c)
-    c = c[ansan(c["admi_cty_no"])].copy()
+    n0 = t["원행"]
+    c = c.copy()
     c["h"] = c["hour"].astype(int)
-    hours_seen = sorted(c["hour"].unique().tolist())
-    cut = c["h"].isin(NIGHT)
-    note("ds054_hour_cut", "심야 4칸만 남김", 시각=hours_seen, 남은행=int(cut.sum()), 버린행=int((~cut).sum()))
-    c = c[cut].copy()
+    note("ds054_hour_cut", "심야 4칸만 남김", 시각=sorted(t["시각"]), 남은행=t["남은행"], 버린행=t["안산"] - t["남은행"])
     nd = night_of(c["ta_ymd"], c["h"])
     c["slot"] = slot_of(nd, c["h"].to_numpy())
     c["night"] = nd.to_numpy()
     nights = nights_per_slot(nd, c["h"].to_numpy())
     miss = ~c["blk_cd"].isin(blocks.index)
-    note("blk_xy", "블록코드 → 좌표 (임의 규칙, 실물에 없음)", 블록=int(c.blk_cd.nunique()),
-         좌표없는블록=int(c.loc[miss, "blk_cd"].nunique()), 원행=n0)
+    note("blk_xy", "블록코드 → 좌표 (임의 규칙, 실물에 없음)" if shapes is None else "블록코드 → 좌표 (카드사 블록 경계 중심, #44)",
+         블록=int(c.blk_cd.nunique()), 좌표없는블록=int(c.loc[miss, "blk_cd"].nunique()), 원행=n0)
+    if shapes is not None and "dong" in blocks.columns:                # 카드 행의 동 = 블록 중심이 든 동인가(경계 파일이 맞는 파일인지)
+        codes = pd.read_csv(ROOT / "data" / "base" / "admi_codes.csv", encoding="utf-8-sig", dtype=str)
+        nm = dict(zip(codes["행정동코드"].str[:8], codes["행정동명"]))
+        u = c.loc[~miss, ["blk_cd", "admi_cty_no"]].drop_duplicates()
+        same = u["admi_cty_no"].str[:8].map(nm).to_numpy() == blocks.loc[u["blk_cd"].to_numpy(), "dong"].to_numpy()
+        note("blk_dong", "카드 행의 행정동 = 블록 중심이 든 행정동(블록 × 동 짝 기준)", 짝=len(u), 같음=int(same.sum()),
+             다름=int((~same).sum()))
     c = c[~miss]
     anc = PM.CARD_ANCHOR_NM3.value
     nl = PM.CARD_NIGHTLIFE_NM3.value
@@ -374,20 +452,40 @@ def term_card(cells, blocks):
 
     # 앵커: 시간대별 '결제가 발생한 밤의 비율' (건수 크기는 안 쓴다 — Q-21)
     a = c[c["kind"] == "anchor"]
-    an = a[a["cnt"] > 0].groupby(["blk_cd", "slot"])["night"].nunique().unstack(fill_value=0)
+    key = ["blk_cd"]
+    if shapes is not None:                                             # 실데이터 — 블록 × 업종(편의점 · 주유소 · PC방)
+        if not set(anc) <= set(ANCHOR_BIZ):
+            raise SystemExit(f"[X] CARD_ANCHOR_NM3 에 상가정보 업종 짝(ANCHOR_BIZ)이 없는 이름이 있습니다: {sorted(set(anc) - set(ANCHOR_BIZ))}")
+        a = a.assign(biz=a["card_tpbuz_nm_3"].map(ANCHOR_BIZ))
+        key = ["blk_cd", "biz"]
+    an = a[a["cnt"] > 0].groupby(key + ["slot"])["night"].nunique().unstack(fill_value=0)
     an = an.reindex(columns=range(len(NC.SLOTS)), fill_value=0)
     share = an / np.maximum(nights, 1)
     active = share >= PM.ACTIVE_NIGHT_SHARE.value
-    bxy = blocks.loc[share.index, ["x", "y"]].to_numpy()
+    if shapes is None:
+        bxy = blocks.loc[share.index, ["x", "y"]].to_numpy()
+        on_rows = active.to_numpy()
+    else:
+        loc = anchor_locations(share, blocks, shapes)
+        bxy = loc[["x", "y"]].to_numpy()
+        on_rows = active.to_numpy()[loc["at"].to_numpy()]
     cxy = cells[["x", "y"]].to_numpy()
     A_d = np.full((len(NC.SLOTS), len(cells)), 5000.0)
     for s in range(len(NC.SLOTS)):
-        on = active[s].to_numpy()
+        on = on_rows[:, s]
         if on.any():
             A_d[s] = cKDTree(bxy[on]).query(cxy)[0]
-    note("anchor_active", f"과반 밤 규칙(≥{PM.ACTIVE_NIGHT_SHARE.value})으로 '문 연 블록'",
-         앵커블록=len(share), 금23시=int(active[NC.slot_index(4, 23)].sum()),
-         화01시=int(active[NC.slot_index(1, 1)].sum()))
+    f23, t01 = NC.slot_index(4, 23), NC.slot_index(1, 1)
+    if shapes is None:
+        note("anchor_active", f"과반 밤 규칙(≥{PM.ACTIVE_NIGHT_SHARE.value})으로 '문 연 블록'",
+             앵커블록=len(share), 금23시=int(active[f23].sum()),
+             화01시=int(active[t01].sum()))
+    else:
+        blk_on = active.groupby(level=0).any()
+        note("anchor_active", f"과반 밤 규칙(≥{PM.ACTIVE_NIGHT_SHARE.value})으로 '문 연 블록'(어느 앵커 업종이든) · 자리 행",
+             앵커블록=int(blk_on.shape[0]), 금23시=int(blk_on[f23].sum()), 화01시=int(blk_on[t01].sum()),
+             자리_금23시=int(on_rows[:, f23].sum()), 자리_화01시=int(on_rows[:, t01].sum()),
+             업종별_화01시={z: int(v) for z, v in active[t01].groupby(level=1).sum().items()})
 
     # 방문 결제: 앵커·유흥을 뺀 업종의 밤 1회 평균 건수 → 셀 반경 100m 합
     v = c[c["kind"] == "visit"].groupby(["blk_cd", "slot"])["cnt"].sum().unstack(fill_value=0)
@@ -414,19 +512,26 @@ def term_card(cells, blocks):
     mid = sorted(c.loc[c["kind"] == "anchor", "card_tpbuz_nm_2"].unique())
     ma = m[m["card_tpbuz_nm_2"].isin(mid)].groupby("blk_cd")[["entp_cnt", "mer_cnt", "fran_cnt", "stop_cnt"]].sum()
     ma["merchants"] = ma["entp_cnt"] + ma["mer_cnt"]
-    ab = share.index
+    ab = share.index if shapes is None else share.index.get_level_values(0).unique()
     no48 = int((~ab.isin(ma.index)).sum())
     note("ds048_cross", "DS-054 앵커 블록이 DS-048 에도 있는가(실재 교차검증)", 앵커블록=len(ab),
          DS048에없는블록=no48, 앵커중분류=mid)
     note("ds048_nm2", "DS-048 은 중분류까지만 — 편의점과 슈퍼마켓이 '종합소매점'으로 섞인다",
          중분류=",".join(mid))
-    out = pd.DataFrame({"blk_cd": ab, "x": bxy[:, 0], "y": bxy[:, 1],
-                        "lon": blocks.loc[ab, "lon"].to_numpy(), "lat": blocks.loc[ab, "lat"].to_numpy()})
-    out = out.join(ma[["merchants", "fran_cnt", "stop_cnt"]], on="blk_cd").fillna(0)
     sh = share.round(3)
     sh.columns = [f"s{i}" for i in range(len(NC.SLOTS))]
-    out = out.join(sh, on="blk_cd")
-    return V, A_d, out, c
+    if shapes is None:                                                 # 임의값 세계 — 블록 한 행(예전 그대로)
+        out = pd.DataFrame({"blk_cd": ab, "x": bxy[:, 0], "y": bxy[:, 1],
+                            "lon": blocks.loc[ab, "lon"].to_numpy(), "lat": blocks.loc[ab, "lat"].to_numpy()})
+        out = out.join(ma[["merchants", "fran_cnt", "stop_cnt"]], on="blk_cd").fillna(0)
+        out = out.join(sh, on="blk_cd")
+        return V, A_d, out, c
+    # 실데이터 판(#44) — 자리 한 곳에 한 행(같은 블록 · 같은 업종이면 시간대 비율이 같다). 화면 · 앱은 행마다 표시한다
+    out = loc.join(ma[["merchants", "fran_cnt", "stop_cnt"]], on="blk_cd")
+    out[["merchants", "fran_cnt", "stop_cnt"]] = out[["merchants", "fran_cnt", "stop_cnt"]].fillna(0)
+    out = pd.concat([out.reset_index(drop=True), sh.iloc[loc["at"].to_numpy()].reset_index(drop=True)], axis=1)
+    cols = ["blk_cd", "biz", "pos", "x", "y", "lon", "lat", "merchants", "fran_cnt", "stop_cnt", *sh.columns, "names", "dong"]
+    return V, A_d, out[cols], c
 
 
 def attach_names(ab):
@@ -560,11 +665,13 @@ def main(raw=None):
     if run is not None:                                                # 러닝 새벽 · 저녁(#35) — 실데이터 판 앱만 읽는다
         np.savez_compressed(OUTP / "run_terms.npz", P=run["P"], bands=np.array(run["bands"]),
                             hours=json.dumps(run["hours"]))
-    if has_blocks():                                                   # 임의값 세계 — 블록 좌표가 있다
+    if has_blocks():                                                   # 블록 좌표가 있다 — 임의값 세계(임의 규칙) · 실데이터 판(카드사 블록 경계, #44)
         blocks = load_blocks()
-        V, A_d, ab, card = term_card(cells, blocks)
-        ab = attach_names(ab)
-    else:                                                              # 실물 — 블록 좌표표가 없다(#19)
+        shapes = load_shapes()                                         # 경계 폴리곤 — 실데이터 판에만(블록 안 상가정보 가게 자리)
+        V, A_d, ab, card = term_card(cells, blocks, shapes)
+        if shapes is None:
+            ab = attach_names(ab)
+    else:                                                              # 블록 좌표표가 없다(#19 — 실데이터 판은 src/stage_blocks.py 로 만든다)
         V, A_d, ab = public_anchors(cells)
     ab.to_csv(OUTP / "anchor_blocks.csv", index=False, encoding="utf-8-sig")
     extra = {"masked": mask_cells(res)} if priv else {}                # 화면 가림(#19) — 실데이터 판만

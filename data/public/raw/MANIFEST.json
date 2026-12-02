@@ -126,5 +126,61 @@
     "national_rows": 12780,
     "note": "사고유형은 보행노인 · 보행어린이 · 스쿨존어린이 · 자전거 4가지뿐. 일반 보행자 · 무단횡단 · 사고 단위 좌표는 이 표에 없다",
     "license": "공공누리 · 이용허락범위 제한 없음"
+  },
+  "상가정보_안산_202606.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 8495491,
+    "sha256": "84f51b1d98f804eea3e67adb5bee19dc7465d6f84a184d43582041fe432cf16b",
+    "source": "공공데이터포털 15083033 소상공인시장진흥공단_상가(상권)정보 — 안산(41271 · 41273) 행 · 필요한 칸만",
+    "edition": "202606",
+    "origin": "4안이 받은 2026-06-30 판(전국 zip 의 경기 파일)",
+    "origin_bytes": 368502053,
+    "origin_sha256": "6f7b3c855ee8f51060e7b5100b1f23e5f1a854b6115665fe6bc3d397b1e68645",
+    "rows": 34489,
+    "license": "이용허락범위 제한 없음"
+  },
+  "상가정보_안산_202609.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 8330537,
+    "sha256": "4d0ecf3bf0baecba0fe9b0722d5326355bf6ab221635f38d4ada0d3ae2d87e7f",
+    "source": "공공데이터포털 15083033 소상공인시장진흥공단_상가(상권)정보 — 안산(41271 · 41273) 행 · 필요한 칸만",
+    "edition": "202609",
+    "origin": "2안이 받은 2026-09-30 판(전국 zip 의 경기 파일)",
+    "origin_bytes": 365158911,
+    "origin_sha256": "7e97198f409e75bbac2ad04214a1edcecf46df5e6d5cdb05e5d374b59f45e153",
+    "rows": 33793,
+    "license": "이용허락범위 제한 없음"
+  },
+  "인허가_pc_bangs_3930000.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 579956,
+    "sha256": "c010d66d0327ffb413549e410b1218c6cd404a37c3706804c0fee0cc3b90d5c2",
+    "source": "행정안전부 지방행정 인허가 데이터(LOCALDATA) — 인터넷컴퓨터게임시설제공업, 안산시(3930000)",
+    "url": "https://file.localdata.go.kr/file/download/pc_bangs/info?orgCode=3930000",
+    "license": "공공데이터포털 · 이용허락범위 제한 없음"
+  },
+  "인허가_oil_retailers_3930000.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 43096,
+    "sha256": "b9fbc1acfde33b9d9ba7b3ce9955279d438c8a6e415b5c334af46ee78a445711",
+    "source": "행정안전부 지방행정 인허가 데이터(LOCALDATA) — 석유판매업, 안산시(3930000)",
+    "url": "https://file.localdata.go.kr/file/download/oil_retailers/info?orgCode=3930000",
+    "license": "공공데이터포털 · 이용허락범위 제한 없음"
+  },
+  "인허가_petroleum_alt_fuel_retailers_3930000.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 275,
+    "sha256": "2b09a6cb0ecef3c4bd174887babb738c87a4b3ae56c8375c77b7da270424b4c2",
+    "source": "행정안전부 지방행정 인허가 데이터(LOCALDATA) — 석유및석유대체연료판매업체, 안산시(3930000)",
+    "url": "https://file.localdata.go.kr/file/download/petroleum_alt_fuel_retailers/info?orgCode=3930000",
+    "license": "공공데이터포털 · 이용허락범위 제한 없음"
+  },
+  "인허가_rest_cafes_3930000.csv": {
+    "retrieved": "2026-12-02",
+    "bytes": 2447335,
+    "sha256": "58efd6cf500529090fb97c62dbd46451468af91c17b1c4044d2e97aa36169be8",
+    "source": "행정안전부 지방행정 인허가 데이터(LOCALDATA) — 휴게음식점(업태 '편의점'만 씀), 안산시(3930000)",
+    "url": "https://file.localdata.go.kr/file/download/rest_cafes/info?orgCode=3930000",
+    "license": "공공데이터포털 · 이용허락범위 제한 없음"
   }
 }

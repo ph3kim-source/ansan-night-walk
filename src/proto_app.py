@@ -5,7 +5,8 @@
 준비:  python src/synth_inventory.py  →  python src/ingest_inventory.py   (한 번)
 
 시민이 쓰는 화면은 웹 지도 앱(html/app — src/build_app.py, 수정사항 #24)으로 옮겼다. 이 앱은 담당자용이다:
-보안등 대조 · 개선 우선 구간이 먼저이고, 밤길 찾기 · 막차는 '시민 화면 검토'(실데이터로 경로를 확인하는 자리), 데이터 출처는 맨 끝.
+보안등 대조 · 개선 우선 구간, 데이터 출처. 밤길 찾기 · 막차를 보던 '시민 화면 검토'는 #47 에서 시민 앱으로 모으고
+../_보관/3안_시민화면검토_20261202 로 옮겼다(실데이터 경로 확인은 real_app — 밤길앱_실데이터.bat).
 기존 src/app.py(근거·방법론 대시보드)와 별개다. 계산 코어(params·score·night_core)는 공유한다.
 표현 규칙: CLAUDE.md 0절.
 """
@@ -22,11 +23,9 @@ st.set_page_config(page_title="안산 밤길 · 담당자", page_icon="🌙", la
 pg = st.navigation({
     "담당자": [st.Page("proto_pages/lights.py", title="보안등 대조", icon="💡", default=True),
                st.Page("proto_pages/priority.py", title="개선 우선 구간", icon="🛠️")],
-    "시민 화면 검토": [st.Page("proto_pages/route.py", title="밤길 찾기", icon="🚶"),
-                    st.Page("proto_pages/bus.py", title="막차 내릴 곳", icon="🚌")],
     "정보": [st.Page("proto_pages/sources.py", title="데이터 출처", icon="🧾")],
 }, position="top")
 
 UI.slot_picker()
-st.sidebar.caption("시민이 쓰는 화면은 웹 지도 앱으로 따로 있습니다 — html/밤길앱_열기.bat (밤길 · 러닝)")
+st.sidebar.caption("시민이 쓰는 화면은 웹 지도 앱으로 따로 있습니다 — html/밤길앱_열기.bat (밤길 · 막차 · 러닝)")
 pg.run()

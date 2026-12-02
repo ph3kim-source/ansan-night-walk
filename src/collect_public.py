@@ -12,6 +12,8 @@
   osm     OpenStreetMap(Overpass) — 경찰 · 119 시설, 철도역 위치
   korail  한국철도공사 「광역철도 시간대별 승하차인원」 최신 월 (info.korail.com 수송통계 게시판)
   accidents 전국교통사고다발지역표준데이터(15029185 · 한국도로교통공단) 전국본에서 시도시군구가 안산인 행만 (#26)
+  shops   상가(상권)정보 2026-06 · 2026-09 경기 원본(4안 · 2안이 받아 둔 것)에서 안산 행만 (#46) — 두 판에 다 있는 심야 가게만 앱에 싣는다
+  localdata 지방행정 인허가(file.localdata.go.kr, 안산시 3930000) PC방 · 석유판매 · 휴게음식점 (#46) — 문 닫은 가게 거르기
           사고유형은 보행노인 · 보행어린이 · 스쿨존어린이 · 자전거 4가지뿐이다(일반 보행자 · 무단횡단 다발지는 이 표에 없다)
 
 이 파일은 받기만 한다(원본 바이트 그대로). 정제 · 가공은 public_data.py 가 한다.
@@ -28,12 +30,14 @@ import pathlib
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = ROOT / "data" / "public" / "raw"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+UA_BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"   # LOCALDATA 는 짧은 UA 를 오류 쪽으로 돌린다
 OSM_UA = "ansan-night-walk-research/0.1 (public-data prototype)"
 DGK = "https://www.data.go.kr"
 # 안산 24개 동을 덮는 사각형(위도 · 경도) — data/raw/overpass_쿼리.txt 와 같은 범위
@@ -222,10 +226,69 @@ def get_accidents():
           license="공공누리 · 이용허락범위 제한 없음")
 
 
+# ══ 심야 가게 확인(#46) — 상가정보 두 판 · 인허가 대장 ═══════════════════════
+# 상가(상권)정보(공공데이터포털 15083033 · 이용 제한 없음)는 2안 · 4안이 이미 받아 둔 경기 원본에서 안산 행만 복사한다
+# (3안 CLAUDE.md 7절 — 사본은 원본에서 다시 복사하고 수정사항에 남긴다. 2026-12-02 사용자: 안별로 받은 자료를 서로 쓰기).
+SHOP_SRC = {
+    "202606": (ROOT.parent / "4안" / "data" / "소상공인시장진흥공단_상가(상권)정보_20260630" / "소상공인시장진흥공단_상가(상권)정보_경기_202606.csv",
+               "4안이 받은 2026-06-30 판(전국 zip 의 경기 파일)"),
+    "202609": (ROOT.parent / "2안" / "data" / "public" / "raw" / "소상공인시장진흥공단_상가(상권)정보_20260930" / "소상공인시장진흥공단_상가(상권)정보_경기_202609.csv",
+               "2안이 받은 2026-09-30 판(전국 zip 의 경기 파일)"),
+}
+SHOP_COLS = ["상가업소번호", "상호명", "지점명", "상권업종대분류명", "상권업종중분류명", "상권업종소분류명", "시군구코드",
+             "행정동코드", "행정동명", "지번주소", "도로명주소", "건물명", "경도", "위도"]
+
+
+def get_shops():
+    """상가정보 두 판에서 안산(상록구 41271 · 단원구 41273) 행만 → 상가정보_안산_YYYYMM.csv. 두 판에 다 있는 가게 = 지금도 있는 가게(public_data.night_shops)."""
+    import pandas as pd
+    log("[shops] 상가(상권)정보 경기 원본 → 안산 행만(2026-06 · 2026-09)")
+    for ym, (src, origin) in SHOP_SRC.items():
+        if not src.exists():
+            raise SystemExit(f"[X] {src} 가 없습니다 — 공공데이터포털 15083033 '소상공인시장진흥공단_상가(상권)정보'에서 그 달 전국 zip 을 받아 "
+                             f"경기 파일을 이 자리에 두거나, SHOP_SRC 경로를 고치십시오")
+        h = hashlib.sha256()
+        with open(src, "rb") as f:
+            for b in iter(lambda: f.read(1 << 22), b""):
+                h.update(b)
+        parts = [c[c["시군구코드"].astype(str).isin(["41271", "41273"])]
+                 for c in pd.read_csv(src, usecols=SHOP_COLS, dtype=str, encoding="utf-8-sig", chunksize=200_000)]
+        d = pd.concat(parts, ignore_index=True)[SHOP_COLS]
+        _save(f"상가정보_안산_{ym}.csv", d.to_csv(index=False).encode("utf-8-sig"),
+              source="공공데이터포털 15083033 소상공인시장진흥공단_상가(상권)정보 — 안산(41271 · 41273) 행 · 필요한 칸만", edition=ym,
+              origin=origin, origin_bytes=src.stat().st_size, origin_sha256=h.hexdigest(), rows=len(d), license="이용허락범위 제한 없음")
+
+
+LD_HOST, LD_ORG = "https://file.localdata.go.kr", "3930000"          # 지방행정 인허가(LOCALDATA) — 안산시 기관코드, 로그인 · 키 없음(2안 stage_licenses.py 와 같은 방법)
+LD_TYPES = {"pc_bangs": "인터넷컴퓨터게임시설제공업", "oil_retailers": "석유판매업",
+            "petroleum_alt_fuel_retailers": "석유및석유대체연료판매업체", "rest_cafes": "휴게음식점(업태 '편의점'만 씀)"}
+
+
+def get_localdata():
+    """심야 앵커 업종의 인허가 대장 — PC방 · 주유소 · 편의점(휴게음식점 신고분). 영업 상태로 '문 닫은 가게'를 거른다(#46)."""
+    log("[localdata] 지방행정 인허가 — 안산시(3930000) PC방 · 석유판매 · 휴게음식점")
+    for slug, name in LD_TYPES.items():
+        ref = f"{LD_HOST}/file/{slug}/info"
+        for k in range(5):
+            try:
+                _req(f"{LD_HOST}/file/validate/download-count", headers={"Referer": ref, "User-Agent": UA_BROWSER}, timeout=60)
+                data, _ = _req(f"{LD_HOST}/file/download/{slug}/info?orgCode={LD_ORG}", headers={"Referer": ref, "User-Agent": UA_BROWSER})
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or k == 4:
+                    raise
+                log(f"    {slug}: 잠시 뒤 다시(429) — {20 * (k + 1)}초")
+                time.sleep(20 * (k + 1))
+        _save(f"인허가_{slug}_{LD_ORG}.csv", data, source=f"행정안전부 지방행정 인허가 데이터(LOCALDATA) — {name}, 안산시({LD_ORG})",
+              url=f"{LD_HOST}/file/download/{slug}/info?orgCode={LD_ORG}", license="공공데이터포털 · 이용허락범위 제한 없음")
+        time.sleep(2)
+
+
 JOBS = {"lights": get_lights,
         "cctv": lambda: get_std("15013094", "전국CCTV표준데이터", "CCTV"),
         "bells": lambda: get_std("15028206", "비상벨 위치 표준데이터", "비상벨"),
-        "osm": get_osm, "korail": get_korail, "accidents": get_accidents}
+        "osm": get_osm, "korail": get_korail, "accidents": get_accidents,
+        "shops": get_shops, "localdata": get_localdata}
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")

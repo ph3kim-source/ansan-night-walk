@@ -26,7 +26,9 @@ PROC = ROOT / "data" / "processed"
 PROTO = ROOT / "data" / "proto"                 # 임의값 + 공개 실데이터 — 공유본 · 드라이브 앱에 실린다
 REAL_PROTO = ROOT / "data" / "real" / "proto"   # 민간 실데이터(#19) — 이 PC에서만. NIGHT_DATA=real 로 띄운다
 PRIV_TXT = ("사람이 다니는 정도는 통신 · 신용 실데이터({months})로 계산해 3단계로만 보여 줍니다. "
-            "사는 사람이 적은 곳은 '자료 부족'으로 가립니다. 가게는 상가정보의 심야 업종 위치이고, 영업 여부는 확인하지 못했습니다.")
+            "사는 사람이 적은 곳은 '자료 부족'으로 가립니다. {shops}")
+SHOP_TXT = {True: "가게 영업은 카드 결제 실데이터(카드사 블록 경계)로 본 평소 영업입니다 — 그 요일 · 시각 밤의 절반 넘게 결제가 있었던 곳(#44).",
+            False: "가게는 상가정보의 심야 업종 위치이고, 영업 여부는 확인하지 못했습니다."}
 TO5179 = Transformer.from_crs(4326, 5179, always_xy=True)
 
 SYN = ":orange-badge[임의값]"
@@ -284,7 +286,7 @@ def notice(formal=False):
     """시연 데이터 표시 — 한 줄. 자세한 내용은 '데이터 출처' 화면."""
     W = world()
     if W.priv:
-        st.caption(":red-badge[내부 검토용 · 외부 공유 금지] " + PRIV_TXT.format(months=months_txt()))
+        st.caption(":red-badge[내부 검토용 · 외부 공유 금지] " + PRIV_TXT.format(months=months_txt(), shops=SHOP_TXT[bool(W.hours_known)]))
         return
     real = W.real
     if formal:
