@@ -273,6 +273,17 @@ h3{margin:4px 0 8px;font-size:17px}
 .basepick button.on{border-color:var(--blue);background:#e8f0fe;color:var(--blue)}
 .adv{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .adv summary{cursor:pointer;color:var(--mut);font-size:12.5px}
+/* 길 안내 — 따라 걷기(#56) */
+.navtop{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 2px}
+.navtop b{font-size:17px}
+.navto{flex-basis:100%;color:var(--mut);font-size:12.5px;line-height:1.45}
+.navmsg{border-radius:12px;background:var(--soft);padding:10px 12px;font-size:14px;line-height:1.5;margin:8px 0 4px}
+.navmsg.warn{background:#fff4e0;color:#8a5300}
+#nvFollow:empty{display:none}
+.won .b.arr{font-size:52px;background:#e8f0fe;border-color:#8ab4f8}
+/* 완주 자랑 카드(#56) */
+.bragbox{min-height:180px;display:grid;place-items:center;margin:4px 0 2px;color:var(--mut);font-size:13px}
+.bragbox img{width:100%;max-width:340px;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.25)}
 /* 불러오는 화면(#51) — 첫 실행 안내와 같은 바탕. app.js 가 준비되면 .off 로 사라진다 */
 #splash{position:fixed;inset:0;z-index:4000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
   background:radial-gradient(120% 60% at 50% 18%,#2a4d93 0%,#13285a 45%,#0a1530 100%);color:#fff;transition:opacity .3s ease}

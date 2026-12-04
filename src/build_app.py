@@ -483,7 +483,7 @@ def build(out=OUT, real=False):
             "detour": PM.DETOUR.value, "alpha_grid": PM.ALPHA_GRID.value,
             "walk_mps": PM.WALK_MPS.value, "hours_known": hours_known, "shops_asof": str(verified_shops()["lic_asof"].iloc[0]), "anchor_r_m": PM.ANCHOR_R_M.value,
             "snap_max_m": PM.APP_SNAP_MAX_M.value, "route_options": PM.APP_ROUTE_OPTIONS.value, "run_pick": PM.RUN_PICK.value,
-            "run_route_options": PM.RUN_ROUTE_OPTIONS.value,
+            "run_route_options": PM.RUN_ROUTE_OPTIONS.value, "nav": PM.APP_NAV.value,
             "run_suggest": PM.RUN_SUGGEST.value,
             "run_pace": PM.RUN_PACE_MIN_KM.value, "run_done": PM.RUN_DONE.value, "trail_note": PM.RUN_TRAIL_NOTE.value["share"],
             "day_night": PM.RUN_DAYNIGHT.value, "sun": sun_table(datetime.date.today().year),

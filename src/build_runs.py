@@ -5,6 +5,7 @@
 실행 (3안 폴더에서, 약 6분)
     py -3.12 src/build_runs.py                    JSON 만
     py -3.12 src/build_runs.py --preview-dir 폴더  JSON + 코스별 미리보기 PNG (그 폴더에)
+    py -3.12 src/build_runs.py --only heart,star   그 그림만 다시(나머지 코스는 run_courses.json 그대로 · 약 10초, #54)
     → 다음에 py -3.12 src/build_app.py 로 앱에 싣는다
 
 입력 — 공개 자료만, 읽기 전용
@@ -33,6 +34,8 @@
            서로 떨어진 상위 30곳은 이동 · 회전 · 크기를 조금씩 바꿔 다듬는다(패턴 탐색).
     고르기 그림마다 서로 다른 자리 200곳 중 하나씩 — (점수 합 + 코스 쌍마다 자리 겹침 · 같은 동 벌점 합)이 작도록
            한 그림씩 다시 고르기를 되풀이한다. 그림이 한 동네에 몰리지 않게 하면서 좋은 자리는 지킨다.
+    고정   PINNED(#54 — 하트 · 별 · 갈매기)는 눈으로 고른 자리 하나로 경로만 그린다. 전체를 다시 돌리면
+           고정하지 않은 9개는 자리가 다시 정해질 수 있다(지금 코스는 2026-11-20 전체 실행 + #54 --only).
 
 차 없는 길 (4~8개)
     path · footway · pedestrian · steps · track (· cycleway · bridleway) 만 '차가 다니지 않는 길'로 친다.
@@ -153,11 +156,22 @@ SHAPE_SPECS = [
     ("dinosaur", "공룡런", 6.6, True, 12),
     ("crab", "꽃게런", 5.8, False, 12),
     ("grapes", "포도런", 6.4, True, 12),
-    ("seagull", "갈매기런", 5.6, False, 12),
+    ("seagull", "갈매기런", 7.0, False, 12),    # #54: 5.6 → 7.0 — 크게 그려야 M 자 날개가 산다
     ("moon", "초승달런", 3.8, True, 20),
-    ("star", "별런", 4.6, False, 20),
-    ("heart", "하트런", 3.4, False, 20),
+    ("star", "별런", 5.5, False, 20),          # #54: 4.6 → 5.5 · 팔을 굵게(안쪽 반지름 0.5 → 0.6)
+    ("heart", "하트런", 5.0, False, 20),        # #54: 3.4 → 5.0 — 작은 하트는 바둑판 길에서 네모가 됐다
 ]
+
+# #54 — 눈으로 고른 자리(사용자 결정 '다시 찾아보고 나아진 것만 교체'). 하트 · 별 · 갈매기를 위 크기로 다시 찾았더니
+# 점수 1위 자리보다 상위 몇 곳 안의 다른 자리가 그림으로 더 잘 읽혀(점수는 평균 거리라 '알아보기 쉬움'과 순위가 다르다)
+# 그 자리를 고정한다. 값은 탐색이 낸 그대로(중심 x · y = EPSG:5179 m, scale = 단위 그림 1 의 m, rot = 도, mirror = 좌우 반전).
+# 여기 있는 그림은 탐색 · 흩어놓기를 건너뛰고 이 자리 하나로 경로만 다시 그린다(같은 보행망이면 같은 코스).
+# 고래는 다시 찾아도 나아진 자리가 없어 그대로 두었다(#54 표).
+PINNED = {
+    "seagull": {"cx": 943830.0, "cy": 1923730.0, "scale": 1548.1029577798581, "rot": 0.0, "mirror": False},
+    "star": {"cx": 940040.0, "cy": 1925920.0, "scale": 1100.7446314439578, "rot": -4.0, "mirror": False},
+    "heart": {"cx": 943500.0, "cy": 1924250.0, "scale": 1059.827493401598, "rot": -20.0, "mirror": False},
+}
 
 
 def log(msg):
@@ -399,9 +413,9 @@ def shape_moon():
 
 
 def shape_star():
-    """오각별 — 안쪽 반지름 0.5 (정오각별 0.38 보다 팔을 굵게 — 가는 팔은 길 위에서 한 줄로 눌린다)."""
+    """오각별 — 안쪽 반지름 0.6 (정오각별 0.38 보다 팔을 굵게 — 가는 팔은 길 위에서 한 줄로 눌린다. #54 에서 0.5 → 0.6)."""
     k = np.arange(10)
-    r = np.where(k % 2 == 0, 1.0, 0.5)
+    r = np.where(k % 2 == 0, 1.0, 0.6)
     a = np.pi / 2 + k * np.pi / 5
     return np.c_[r * np.cos(a), r * np.sin(a)]
 
@@ -817,8 +831,9 @@ def penalty_matrix(A, B, ga, gb):
     return OVERLAP_PENALTY_M * frac + SAME_DONG_PENALTY_M * same
 
 
-def choose_spread(results, templates):
+def choose_spread(results, templates, extra=None):
     """그림마다 자리 하나 — (각 코스 점수의 합 + 코스 쌍마다 겹침 벌점의 합)이 가장 작도록 고른다.
+    extra — {그림: 자리별 추가 벌점} (--only 로 일부만 다시 고를 때 그대로 둔 코스와의 겹침, #54).
 
     좋은 자리는 촘촘한 몇 동네(이동 · 사동 · 본오1동 · 사이동 · 와동)에 몰려 있어 여러 그림이 같은 곳을 원한다.
     먼저 고른 그림이 좋은 자리를 차지하면 나중 그림이 크게 밀리므로, 그림마다 상위 SPREAD_OPTIONS 곳의
@@ -830,6 +845,8 @@ def choose_spread(results, templates):
     for k in keys:                                              # 자기 최고 자리보다 REGRET_FREE 넘게 나빠지면 제곱으로 더 친다
         s = np.array([r["score"] for r in opts[k]])            # — 한 그림만 크게 망가지는 답보다 여럿이 조금씩 양보하는 답
         score[k] = s + REGRET_WEIGHT * np.clip(s - s.min() - REGRET_FREE, 0, None) ** 2
+        if extra and k in extra:
+            score[k] = score[k] + np.asarray(extra[k], float)[: len(s)]
     regions = {k: option_regions(templates[k], opts[k]) for k in keys}
     pen = {}
     for i, a in enumerate(keys):
@@ -880,22 +897,46 @@ def choose_spread(results, templates):
     return {k: opts[k][best[k]] for k in keys}
 
 
-def drawing_runs(G, t0):
-    ns = NetSamples(G)
-    centers = ns.dense_centers(G)
-    log(f"  보행망 표본 {len(ns.xy):,}점 · 후보 중심 {len(centers):,}곳 (밀도 {DENSE_MIN_KM_PER_KM2:g}km/km² 이상)"
-        f"  [{time.time() - t0:.0f}s]")
-    templates = [Template(*spec) for spec in SHAPE_SPECS]
-    results = {}
+def fixed_penalty(T, opts, fixed):
+    """자리마다 그대로 둔 코스(fixed = [(동, 면)])와의 겹침 · 같은 동 벌점 — penalty_matrix 와 같은 식(#54 --only)."""
+    regs = option_regions(T, opts)
+    pen = np.zeros(len(opts))
+    for i, (o, ra) in enumerate(zip(opts, regs)):
+        for dong, rb in fixed:
+            if rb is not None and ra.intersects(rb):
+                pen[i] += OVERLAP_PENALTY_M * ra.intersection(rb).area / min(ra.area, rb.area)
+            pen[i] += SAME_DONG_PENALTY_M * (o["dong"] == dong)
+    return pen
+
+
+def drawing_runs(G, t0, only=None, fixed=None):
+    """only — 이 그림만(없으면 전부). fixed — 그대로 둘 코스의 [(동, 면)] (겹치지 않게 고르는 데만 쓴다).
+    PINNED 에 있는 그림은 탐색하지 않고 그 자리 하나로 경로만 그린다(#54)."""
+    templates = [Template(*spec) for spec in SHAPE_SPECS if only is None or spec[0] in only]
+    ns = centers = None
+    if any(T.key not in PINNED for T in templates):
+        ns = NetSamples(G)
+        centers = ns.dense_centers(G)
+        log(f"  보행망 표본 {len(ns.xy):,}점 · 후보 중심 {len(centers):,}곳 (밀도 {DENSE_MIN_KM_PER_KM2:g}km/km² 이상)"
+            f"  [{time.time() - t0:.0f}s]")
+    results, extra = {}, {}
     for T in templates:
         t1 = time.time()
-        evals = search_shape(T, G, ns, centers)
+        if T.key in PINNED:
+            r = evaluate(T, G, {"ci": -1, "s1": 0.0, **PINNED[T.key]})
+            evals = [r] if r is not None else []
+            how = "고정 자리(PINNED #54)"
+        else:
+            evals = search_shape(T, G, ns, centers)
+            how = f"자리 {len(evals)}"
         results[T.key] = evals
+        if fixed and evals:
+            extra[T.key] = fixed_penalty(T, evals[:SPREAD_OPTIONS], fixed)
         b = evals[0] if evals else None
-        log(f"  {T.name:6s} 자리 {len(evals)} · 최고 점수 {b['score']:.1f} "
+        log(f"  {T.name:6s} {how} · 최고 점수 {b['score']:.1f} "
             f"(충실도 {b['fidelity_m']:.1f}m · {b['length_m'] / 1000:.2f}km · {b['dong']})  {time.time() - t1:.1f}s"
             if b else f"  {T.name} 경로 없음")
-    chosen = choose_spread(results, {T.key: T for T in templates})
+    chosen = choose_spread(results, {T.key: T for T in templates}, extra)
     return templates, chosen, results
 
 
@@ -1146,24 +1187,46 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="드로잉 런 · 차 없는 길 코스 생성")
     ap.add_argument("--preview-dir", default=None, help="코스마다 미리보기 PNG 를 이 폴더에 (없으면 안 만든다)")
     ap.add_argument("--no-preview", action="store_true", help="미리보기를 만들지 않는다(--preview-dir 보다 우선)")
+    ap.add_argument("--only", default=None,
+                    help="이 그림만 다시(쉼표로 key — 예: heart,star,seagull). 나머지 코스는 지금 run_courses.json 그대로(#54)")
     args = ap.parse_args(argv)
     t0 = time.time()
+    only = None
+    if args.only:
+        only = {k.strip() for k in args.only.split(",") if k.strip()}
+        unknown = only - {k for k, *_ in SHAPE_SPECS}
+        if unknown or not OUT_JSON.exists():
+            raise SystemExit(f"--only: 모르는 그림 {sorted(unknown)} (있는 것: {[k for k, *_ in SHAPE_SPECS]})" if unknown
+                             else f"--only: {OUT_JSON} 가 없다 — 먼저 전체를 한 번 만든다")
     log("[1] 보행망 읽기")
     G = RunGraph()
     log(f"  노드 {G.n:,} · 간선 {G.m:,} · 차 없는 길 {G.length[G.car_free].sum() / 1000:.1f}km "
         f"/ 전체 {G.length.sum() / 1000:.1f}km")
 
-    log("[2] 드로잉 런")
-    templates, chosen, _ = drawing_runs(G, t0)
+    old = json.loads(OUT_JSON.read_text(encoding="utf-8")) if only else None
+    fixed = None
+    if only:                                                # 그대로 둘 드로잉 런 — 새 자리가 겹치지 않게만 쓴다
+        fixed = [(c["dong"], (lambda r: None if r is None else r.simplify(10.0).buffer(OVERLAP_GAP_M / 2))(
+                     filled_region(G.xy[c["nodes"]])))
+                 for c in old["courses"] if c["type"] == "drawing" and c.get("shape") not in only]
+    log("[2] 드로잉 런" + (f" : {', '.join(sorted(only))} 만 (나머지 그대로)" if only else ""))
+    templates, chosen, _ = drawing_runs(G, t0, only, fixed)
     tpl = {T.key: T for T in templates}
 
-    log(f"[3] 차 없는 길  [{time.time() - t0:.0f}s]")
-    names = edge_way_names(G)
-    cf = carfree_courses(G, names)
+    cf = []
+    if not only:
+        log(f"[3] 차 없는 길  [{time.time() - t0:.0f}s]")
+        names = edge_way_names(G)
+        cf = carfree_courses(G, names)
 
     log(f"[4] 저장  [{time.time() - t0:.0f}s]")
     courses, previews = [], []
+    kept = {c.get("shape"): c for c in old["courses"] if c["type"] == "drawing"} if only else {}
     for key, *_ in SHAPE_SPECS:
+        if only and key not in only:
+            if key in kept:
+                courses.append(kept[key])                   # 바이트 그대로
+            continue
         r = chosen.get(key)
         if r is None:
             log(f"  [!] {key} 코스 없음")
@@ -1176,6 +1239,8 @@ def main(argv=None):
         previews.append((rec, G.xy[r["nodes"]], r["outline"],
                          f"{rec['dong']} · 그림과 평균 {r['fidelity_m']:.0f} m 차이 · 차 없는 길 {rec['car_free_pct']:.0f}%"
                          f" · 큰길 {rec['major_pct']:.0f}%"))
+    if only:
+        courses += [c for c in old["courses"] if c["type"] != "drawing"]
     for i, r in enumerate(cf, 1):
         rec = course_record(G, "carfree", f"carfree-{i:02d}", r["name"], r["nodes"], r, r["loop"])
         courses.append(rec)
@@ -1195,7 +1260,7 @@ def main(argv=None):
         for rec, route_xy, outline_xy, sub in previews:
             save_preview(G, rec, route_xy, outline_xy, out / f"{rec['id']}.png", sub)
         log(f"  미리보기 {len(previews)}장 → {out}")
-    log(f"끝 — {time.time() - t0:.0f}s")
+    log(f"끝 · {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

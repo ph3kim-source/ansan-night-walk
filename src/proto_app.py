@@ -27,5 +27,7 @@ pg = st.navigation({
 }, position="top")
 
 UI.slot_picker()
-st.sidebar.caption("시민이 쓰는 화면은 웹 지도 앱으로 따로 있습니다 — html/밤길앱_열기.bat (밤길 · 막차 · 러닝)")
+st.sidebar.caption("시민이 쓰는 화면은 웹 지도 앱으로 따로 있습니다(밤길 · 막차 · 러닝) — "
+                   "[ph3kim-source.github.io/ansan-night-walk](https://ph3kim-source.github.io/ansan-night-walk/) · "
+                   "이 PC 에서는 html/밤길앱_열기.bat")
 pg.run()

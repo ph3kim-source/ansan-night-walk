@@ -209,7 +209,10 @@ function locate(cb, fail) {             // fail — 위치를 못 받으면(권�
 const AREA = (function () { let a = 90, b = -90, c = 180, d = -180; for (let i = 0; i < N; i++) { if (!GIANT[i]) continue; const y = LAT[i] / 1e6, x = LNG[i] / 1e6; if (y < a) a = y; if (y > b) b = y; if (x < c) c = x; if (x > d) d = x; }
   return L.latLngBounds([a, c], [b, d]).pad(0.05); })();
 const OUTSIDE = "지금 위치는 안산 밖이에요 · 안산 지도를 그대로 둘게요";
-$("locBtn").onclick = () => locate(q => { if (AREA.contains(q)) map.setView(q, Math.max(map.getZoom(), 16)); else toast(OUTSIDE, 3600); });
+$("locBtn").onclick = () => {
+  if (NV.on && S.mode === "walk") { NV.follow = true; if (NV.pos) centerOn(NV.pos); navUpd(); return; }   // 길 안내 중(#56) — 다시 따라가기
+  locate(q => { if (AREA.contains(q)) map.setView(q, Math.max(map.getZoom(), 16)); else toast(OUTSIDE, 3600); });
+};
 
 /* ── 5. 밤길 ───────────────────────────────────────────────── */
 const S = {mode: "walk"};
@@ -245,6 +248,7 @@ function poisAlong(nodes) {             // 그 시각에 문 연 가게(공개 �
   return out;
 }
 function drawWalk(fit) {
+  if (NV.on) { drawNav(); return; }                                    // 길 안내 중(#56)
   LY.walk.clearLayers();
   if (W.best && W.base) {
     const others = new Set(Object.values(W.routes || {}).filter(r => r && r !== W.best));   // 고르지 않은 길은 회색 점선
@@ -300,6 +304,7 @@ function askPoint(i, title, sub, at) {
 }
 map.on("popupclose", () => LYQ.clearLayers());
 map.on("click", ev => {
+  if (S.mode === "walk" && NV.on) return;                             // 길 안내 중(#56)에는 고르지 않음
   if (S.mode === "run" && (R.T || R.sel)) return;                     // 러닝 — 코스를 보거나 달리는 중에는 고르지 않음
   if (S.mode === "walk" && BS.on && !BS.wantHome) return;             // 막차(#47) — 집을 고를 때만 지도 누름을 받는다
   const p = snap(ev.latlng.lat, ev.latlng.lng);
@@ -378,6 +383,7 @@ function showOpenShops() {              // 지금 화면 안에서 그 시각 �
                     : `이 화면 안에는 ${SHOP_T}가 없어요 · 지도를 옮겨 보세요`, 3600);
 }
 function renderWalk() {
+  if (NV.on) { renderNav(); return; }                                 // 길 안내 중(#56)
   if (BS.on) { renderBus(); return; }                                 // 막차 내릴 곳(#47)을 보는 중
   let h;
   if (W.s == null && W.e == null) {
@@ -399,7 +405,8 @@ function renderWalk() {
       <div class="btns"><button class="btn ghost" id="reset">처음으로</button></div>`;
   } else {
     const isHome = home() && home().i === W.e;
-    h = `${ptsHtml()}${timeHtml()}${resultHtml()}
+    h = `${ptsHtml()}${timeHtml()}${resultHtml()}${W.best && !W.busy ? `
+      <div class="btns"><button class="btn" id="navGo">▶ 이 길로 안내 시작</button><button class="btn ghost" id="navDemo">시연으로 보기</button></div>` : ""}
       <div class="btns"><button class="btn line" id="reset">처음부터 다시</button></div>
       ${isHome ? "" : `<div class="btns"><button class="btn ghost" id="setHome">🏠 도착을 집으로 등록</button></div>`}
       <p class="note">${REAL
@@ -413,6 +420,8 @@ function renderWalk() {
   on("tMap", () => toast("지도에서 원하는 곳을 누른 뒤 '여기서 출발' 또는 '여기로 도착'을 고르세요", 3600));
   on("tShops", showOpenShops);
   on("tBus", openBus);
+  on("navGo", () => navStart(false));
+  on("navDemo", () => navStart(true));
   on("setHome", () => { store.set(KEY_HOME, {i: W.e, name: placeName(W.e)}); homeName(); toast("집으로 등록했어요 · 첫 화면 '집으로'로 한 번에 가요", 3200); renderWalk(); });
   on("reset", () => { W.s = W.e = W.want = null; W.front = W.base = W.best = W.routes = null; LYQ.clearLayers(); map.closePopup(); drawWalk(); renderWalk(); });
   on("swap", () => { const t = W.s; W.s = W.e; W.e = t; W.want = null; W.front = W.base = W.best = W.routes = null;
@@ -557,6 +566,228 @@ function renderBus() {
   B.querySelectorAll("[data-night]").forEach(b => { b.onclick = () => { W.slot = slotOf(+b.dataset.night, M.slots[W.slot][1]); busRun(); }; });
   B.querySelectorAll("[data-hour]").forEach(b => { b.onclick = () => { W.slot = slotOf(M.slots[W.slot][0], +b.dataset.hour); busRun(); }; });
   placeFabs();
+}
+
+/* ── 5-3. 길 안내 — 따라 걷기(#56 · APP_NAV) ──────────────────────────
+   고른 길(W.best)을 따라 휴대폰 위치를 길 위에 맞춰 남은 거리 · 시간 · 도착 예정 시각을 보이고, 앞에 '사람 드문 구간'이 오면 미리 알린다.
+   길에서 벗어나면 지금 위치에서 같은 카드(W.opt) · 같은 시간대(W.slot)로 다시 찾는다(밤길과 같은 frontier · choose — 새 규칙 없음).
+   처음 고른 길(W)은 그대로 두고 안내 중인 길은 NV.r 에만 — 안내를 끝내면 고른 길 화면으로 돌아간다.
+   위치는 이 휴대폰 안에서만 쓴다. '시연으로 보기'는 GPS 없이 길을 따라 움직이는 흉내(중간에 한 번 옆길로 빠져 다시 찾기까지) — '시연' 표시 */
+const NAV = M.nav || {off_m: 40, off_n: 3, arrive_m: 30, ahead_m: 200, min_run_m: 20, acc_max_m: 60, reroute_gap_s: 15, win_m: 300};
+const NV = {on: false, demo: false, r: null, pts: null, cum: null, runs: [], total: 0, prog: 0, k: 0, pos: null, off: 0, good: false, lastRe: 0, reroutes: 0, gen: 0,
+            watch: null, anim: 0, wake: null, t0: 0, follow: true, busy: false, done: false, walked: 0, passL: null, meM: null};   // gen — 길을 새로 찾을 때마다 +1(시연이 새 길로 갈아탄다)
+function navPrep(r) {                   // 길 모양 · 누적 거리(간선 길이) · 사람 드문 구간이 이어지는 곳 [시작 m, 끝 m]
+  const pts = r.nodes.map(ll), cum = new Float64Array(pts.length), runs = [];
+  for (let k = 0; k < r.edges.length; k++) cum[k + 1] = cum[k] + LEN[r.edges[k]];
+  let a = -1;
+  r.edges.forEach((e, k) => {
+    const sp = gradeOf(e, W.slot) === 1;
+    if (sp && a < 0) a = cum[k];
+    if (!sp && a >= 0) { if (cum[k] - a >= NAV.min_run_m) runs.push([a, cum[k]]); a = -1; }
+  });
+  const T = cum[pts.length - 1];
+  if (a >= 0 && T - a >= NAV.min_run_m) runs.push([a, T]);
+  Object.assign(NV, {r, pts, cum, runs, total: T, prog: 0, k: 0, off: 0});
+}
+function segNear(p, k0, k1) {           // 길 구간 k0 ≤ k < k1 중 위치에서 가장 가까운 곳 {k, t(구간 안 비율), d(m)}
+  const c = Math.cos(p[0] * Math.PI / 180), P = NV.pts, px = p[1] * c, py = p[0]; let b = null;
+  for (let k = Math.max(0, k0), k2 = Math.min(k1, P.length - 1); k < k2; k++) {
+    const ax = P[k][1] * c, ay = P[k][0], dx = P[k + 1][1] * c - ax, dy = P[k + 1][0] - ay, L2 = dx * dx + dy * dy;
+    const t = L2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
+    const qx = ax + t * dx - px, qy = ay + t * dy - py, d = Math.sqrt(qx * qx + qy * qy) * 111320;
+    if (!b || d < b.d) b = {k, t, d};
+  }
+  return b;
+}
+function navSnap(p) {                   // 위치 → 길 위 자리. 지난 자리 앞뒤 win_m 먼저, 거기서 off_m 안에 없으면 길 전체
+  const C = NV.cum, n = NV.pts.length - 1; let k0 = NV.k, k1 = NV.k;
+  while (k0 > 0 && C[k0] > NV.prog - NAV.win_m) k0--;
+  while (k1 < n && C[k1] < NV.prog + NAV.win_m) k1++;
+  let b = segNear(p, k0, k1 + 1);
+  if (!b || b.d > NAV.off_m) { const all = segNear(p, 0, n); if (all && (!b || all.d < b.d)) b = all; }
+  if (b) b.at = C[b.k] + b.t * (C[b.k + 1] - C[b.k]);
+  return b;
+}
+function pointAt(at) {                  // 길 위 at m 지점
+  const C = NV.cum, P = NV.pts; let k = 0;
+  while (k < C.length - 2 && C[k + 1] < at) k++;
+  const L = C[k + 1] - C[k], t = L > 0 ? Math.max(0, Math.min(1, (at - C[k]) / L)) : 0;
+  return [P[k][0] + (P[k + 1][0] - P[k][0]) * t, P[k][1] + (P[k + 1][1] - P[k][1]) * t];
+}
+function centerOn(p) {                  // 내 위치를 지도에서 보이는 칸 가운데로(넓은 화면은 왼쪽 패널, 휴대폰은 아래 시트를 비킨다)
+  const z = map.getZoom(); let q = map.project(p, z);
+  if (innerWidth >= 900) q = q.subtract([215, 0]);
+  else { const c = map.getContainer(), hide = Math.max(0, c.getBoundingClientRect().bottom - $("sheet").getBoundingClientRect().top); q = q.add([0, hide / 2 - 30]); }
+  map.setView(map.unproject(q, z), z, {animate: false});
+}
+function wakeOn() {                     // 안내하는 동안 화면이 꺼지지 않게(지원하는 브라우저만 — 못 하면 그냥 둔다)
+  if (!("wakeLock" in navigator) || NV.wake) return;
+  navigator.wakeLock.request("screen").then(w => { NV.wake = w; w.addEventListener("release", () => { if (NV.wake === w) NV.wake = null; }); }).catch(() => {});
+}
+function wakeOff() { const w = NV.wake; NV.wake = null; if (w) w.release().catch(() => {}); }
+document.addEventListener("visibilitychange", () => { if (NV.on && !NV.done && document.visibilityState === "visible") wakeOn(); });
+function navStart(demo) {
+  if (!W.best || W.busy) return;
+  if (!demo && !navigator.geolocation) { toast("이 브라우저는 위치를 쓸 수 없어요 · '시연으로 보기'로 따라 걷기를 볼 수 있어요", 4200); return; }
+  navPrep(W.best);
+  Object.assign(NV, {on: true, demo: !!demo, pos: null, wpos: null, good: false, lastRe: 0, reroutes: 0, gen: 0, t0: Date.now(), follow: true, busy: false, done: false, walked: 0});
+  LYQ.clearLayers(); LY.me.clearLayers(); LY.shops.clearLayers(); map.closePopup();
+  map.setView(ll(NV.r.nodes[0]), Math.max(map.getZoom(), 17), {animate: false});
+  drawWalk(); renderWalk(); centerOn(ll(NV.r.nodes[0]));
+  wakeOn();
+  if (demo) navDemo();
+  else NV.watch = navigator.geolocation.watchPosition(x => navFix(x.coords.latitude, x.coords.longitude, x.coords.accuracy),
+    e => {
+      if (NV.pos || !NV.on) return;                                      // 안내 중 잠깐 못 받은 건 기다린다
+      toast(e && e.code === 1 ? "위치 권한이 없어 안내를 시작하지 못했어요 · '시연으로 보기'로 따라 걷기를 볼 수 있어요" : "위치를 받지 못했어요 · 하늘이 보이는 곳에서 다시 해 보세요", 4200);
+      navStop();
+    }, {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});
+}
+function navHalt() {                    // 위치 받기 · 시연 · 화면 켜 두기를 멈춘다(화면은 그대로)
+  if (NV.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(NV.watch);
+  clearInterval(NV.anim); NV.watch = null; NV.anim = 0; wakeOff();
+}
+function navStop() { navHalt(); NV.on = NV.busy = false; NV.passL = NV.meM = null; drawWalk(true); renderWalk(); }
+function navFix(la, ln, acc) {          // 위치 하나 — 길 위 자리 · 벗어남 · 도착
+  if (!NV.on || NV.busy || NV.done) return;
+  const p = [la, ln];
+  if (!NV.demo && !NV.pos && !AREA.contains(p)) { navStop(); toast(OUTSIDE + " · '시연으로 보기'로 따라 걷기를 볼 수 있어요", 4200); return; }
+  if (!NV.wpos) NV.wpos = p;                                           // 걸은 거리 — 5m 넘게 움직였을 때만 더한다(제자리 GPS 흔들림 빼기)
+  else { const dw = dist(NV.wpos, p); if (dw >= 5) { NV.walked += dw; NV.wpos = p; } }
+  NV.pos = p;
+  const good = acc == null || acc <= NAV.acc_max_m, first = good && !NV.good, s = navSnap(p);
+  if (good) NV.good = true;
+  if (s && s.d <= NAV.off_m) { NV.off = 0; NV.k = s.k; NV.prog = s.at; }
+  else if (good) NV.off++;
+  if ((first && NV.off > 0) || (NV.off >= NAV.off_n && Date.now() - NV.lastRe >= NAV.reroute_gap_s * 1000)) { navReroute(p, first); return; }
+  if ((NV.off === 0 && NV.total - NV.prog <= NAV.arrive_m) || dist(p, NV.pts[NV.pts.length - 1]) <= NAV.arrive_m) { navArrive(); return; }
+  navDrawPos(); navUpd();
+}
+function navReroute(p, first) {         // 지금 위치에서 같은 카드 · 같은 시간대로 다시(밤길 compute 와 같은 계산)
+  const q = snap(p[0], p[1]);
+  if (q.i < 0 || q.m > M.snap_max_m) { NV.off = 0; NV.lastRe = Date.now(); toast("지금 위치가 밤길 지도의 길에서 멀어요 · 길 가까이 가면 다시 찾을게요", 3600); navDrawPos(); navUpd(); return; }
+  NV.busy = true; navDrawPos(); navUpd();
+  setTimeout(() => {
+    if (!NV.on) return;
+    const f = frontier(q.i, W.e, W.slot), rt = f.length ? (W.opt === "fast" ? f[0] : choose(f, RO[W.opt] || 0)) : null;
+    NV.busy = false; NV.lastRe = Date.now(); NV.off = 0;
+    if (!rt) { toast("길을 다시 찾지 못했어요 · 안내를 끝낼게요", 3600); navStop(); return; }
+    NV.gen++; if (!first) NV.reroutes++; navPrep(rt);
+    const s = navSnap(p); if (s && s.d <= NAV.off_m) { NV.k = s.k; NV.prog = s.at; }
+    drawWalk(); renderWalk();
+    toast(first ? "지금 위치에서 길을 찾았어요" : "길을 벗어나서 지금 위치에서 다시 찾았어요", 3000);
+  }, 20);
+}
+function navArrive() {
+  NV.done = true; NV.prog = NV.total; navHalt(); navDrawPos(); renderWalk();
+  const min = Math.max(1, Math.round((Date.now() - NV.t0) / 60000));
+  modal(`<div class="won"><div class="b arr">🏁</div><h3 style="padding:0">도착했어요${NV.demo ? ' <span class="tag gray">시연</span>' : ""}</h3>
+    <p class="sub">${esc(placeName(W.e))}${NV.demo ? " · 따라 걷기 시연을 마쳤어요." : ` · ${km(NV.walked)}를 ${min}분 걸었어요.`}${NV.reroutes ? `<br>길을 벗어나 ${NV.reroutes}번 다시 찾았어요.` : ""}</p>
+    <div class="btns"><button class="btn" id="mOk">확인</button></div></div>`);
+  $("mOk").onclick = () => { closeModal(); navStop(); };
+}
+function navDrawPos() {                 // 지난 길은 흐리게 덮고 내 위치 점을 옮긴다
+  if (!NV.on || !NV.pts) return;
+  if (NV.passL) { const pass = NV.pts.slice(0, NV.k + 1); pass.push(pointAt(NV.prog)); NV.passL.setLatLngs(NV.prog > 0 ? pass : []); }
+  if (NV.pos) {
+    if (!NV.meM) NV.meM = L.marker(NV.pos, {icon: meIcon(), interactive: false, zIndexOffset: 1000}).addTo(LY.walk);
+    else NV.meM.setLatLng(NV.pos);
+    if (NV.follow) centerOn(NV.pos);
+  }
+}
+function drawNav() {
+  LY.walk.clearLayers(); NV.meM = null;
+  drawGraded(NV.r, W.slot, LY.walk);
+  poisAlong(NV.r.nodes).forEach(m => m.addTo(LY.walk));
+  accDraw(accOn(NV.r.edges), LY.walk);
+  L.marker(NV.pts[NV.pts.length - 1], {icon: pin("도착", "e"), interactive: false}).addTo(LY.walk);
+  NV.passL = L.polyline([], {color: "#fff", weight: 8, opacity: .72, interactive: false}).addTo(LY.walk);   // 지난 길은 흐리게(회색은 '사람 드묾' 색이라 쓰지 않음)
+  navDrawPos();
+}
+const etaTxt = rem => { const d = new Date(Date.now() + rem / M.walk_mps * 1000); return hm(d.getHours() * 60 + d.getMinutes()); };
+function navMsg() {                     // [문구, 앞에 사람 드문 구간이 있나]
+  if (NV.busy) return [`<span class="spin"></span>지금 위치에서 길을 다시 찾는 중…`, false];
+  if (NV.done) return ["도착했어요", false];
+  if (!NV.pos) return [NV.demo ? "출발해요" : `<span class="spin"></span>내 위치를 찾는 중… 위치 권한을 허용해 주세요`, false];
+  if (NV.off > 0) return ["길에서 벗어난 것 같아요 · 계속 벗어나면 지금 위치에서 다시 찾아요", false];
+  const x = NV.prog, cur = NV.runs.find(r => r[0] <= x && x < r[1]);
+  if (cur) return [`<b>지금 사람 드문 구간이에요</b> · ${km(cur[1] - x)} 더 가면 끝나요`, true];
+  const nx = NV.runs.find(r => r[0] > x);
+  if (!nx) return ["남은 길에는 사람 드문 구간이 없어요", false];
+  const gap = nx[0] - x;
+  return gap <= NAV.ahead_m ? [`<b>${km(gap)} 앞부터 사람 드문 구간</b>이 ${km(nx[1] - nx[0])} 이어져요`, true] : [`다음 사람 드문 구간까지 ${km(gap)}`, false];
+}
+function navHtml() {
+  const rem = Math.max(0, NV.total - NV.prog), [msg, warn] = navMsg(), o = OPT.find(x => x.k === W.opt);
+  return `<div class="navtop"><b>${NV.done ? "도착했어요" : "길 안내 중"}</b>${NV.demo ? '<span class="tag gray">시연</span>' : '<span class="tag g">내 위치 따라가기</span>'}
+      <span class="navto">${esc(placeName(W.e))}까지 · ${esc(when(W.slot))} 기준 ${o ? esc(o.t) : ""}${NV.reroutes ? " · 다시 찾은 길" : ""}</span></div>
+    <div class="kv"><div><b id="nvRem">${km(rem)}</b><span>남은 거리</span></div><div><b id="nvMin">${NV.done ? "0분" : walkMin(rem) + "분"}</b><span>남은 시간</span></div><div><b id="nvEta">${NV.done ? "도착" : etaTxt(rem)}</b><span>도착 예정</span></div></div>
+    <div class="bar"><i id="nvBar" style="width:${Math.round(100 * NV.prog / (NV.total || 1))}%"></i></div>
+    <div class="navmsg ${warn ? "warn" : ""}" id="nvMsg">${msg}</div>
+    <p class="sub" id="nvFollow">${NV.follow ? "" : "지도를 움직여 따라가기를 멈췄어요 · 오른쪽 내 위치 단추를 누르면 다시 따라가요"}</p>
+    <div class="btns"><button class="btn ghost" id="nvStop">${NV.done ? "길 화면으로" : "안내 끝내기"}</button></div>
+    <p class="note">${NV.demo ? "시연 — GPS 없이 길을 따라 움직이는 흉내예요. 중간에 한 번 옆길로 빠져, 길을 다시 찾는 모습도 보여 드려요."
+      : "안내하는 동안 화면이 꺼지지 않게 해 둬요(지원하는 휴대폰만). 위치는 이 휴대폰 안에서만 써요."} 길 색은 그 시각에 사람이 다니는 정도예요(범죄 여부가 아니에요).</p>`;
+}
+function navUpd() {                     // 위치가 올 때마다 숫자만 바꾼다(시트를 다시 그리지 않음)
+  if (!NV.on || S.mode !== "walk") return;
+  if (!$("nvRem")) { renderWalk(); return; }
+  const rem = Math.max(0, NV.total - NV.prog), [msg, warn] = navMsg(), set = (id, v) => { const x = $(id); if (x) x.innerHTML = v; };
+  set("nvRem", km(rem)); set("nvMin", NV.done ? "0분" : walkMin(rem) + "분"); set("nvEta", NV.done ? "도착" : etaTxt(rem)); set("nvMsg", msg);
+  set("nvFollow", NV.follow ? "" : "지도를 움직여 따라가기를 멈췄어요 · 오른쪽 내 위치 단추를 누르면 다시 따라가요");
+  $("nvMsg").classList.toggle("warn", warn);
+  $("nvBar").style.width = Math.round(100 * NV.prog / (NV.total || 1)) + "%";
+}
+function renderNav() {
+  $("sheetBody").innerHTML = navHtml();
+  $("nvStop").onclick = () => { if (NV.done) closeModal(); navStop(); };
+  placeFabs();
+}
+map.on("dragstart", () => { if (NV.on && NV.follow) { NV.follow = false; navUpd(); } });
+/* 시연 — GPS 없이 길을 따라 점을 찍는다. 길이 400m 넘으면 35~55% 지점에서 옆길로 빠졌다가(길에서 off_m × 1.5 넘게) 다시 찾은 길로 이어 간다 */
+function demoDetour() {
+  if (NV.total < 400) return null;
+  const on = new Set(NV.r.nodes), prev = new Map(), seedK = new Map(), q = [];
+  NV.r.nodes.forEach((x, k) => { if (NV.cum[k] >= NV.total * 0.35 && NV.cum[k] <= NV.total * 0.55) { prev.set(x, -1); seedK.set(x, k); q.push(x); } });
+  for (let h = 0; h < q.length && q.length < 4000; h++) {
+    const x = q[h];
+    for (let j = START[x]; j < START[x + 1]; j++) {
+      const y = NB[j]; if (prev.has(y) || on.has(y) || !GIANT[y]) continue;
+      prev.set(y, x); q.push(y);
+      const b = segNear(ll(y), 0, NV.pts.length - 1);
+      if (b && b.d >= NAV.off_m * 1.5) {                              // 찾았다 — 길 위 시작점까지 거슬러 올라간다
+        const path = [y]; let z = x; while (z !== -1) { path.push(z); z = prev.get(z); }
+        path.reverse();
+        return {at: NV.cum[seedK.get(path[0])], pts: path.map(ll)};
+      }
+    }
+  }
+  return null;
+}
+function demoAlong(from, step) {        // 지금 안내 길 위 from m 부터 끝까지 step m 간격
+  const out = [];
+  for (let at = from; at < NV.total; at += step) out.push(pointAt(at));
+  out.push(NV.pts[NV.pts.length - 1]);
+  return out;
+}
+function demoLine(pts) {                // 옆길 꼭짓점 사이를 8m 간격으로
+  const out = [];
+  for (let k = 1; k < pts.length; k++) { const a = pts[k - 1], b = pts[k], n = Math.max(1, Math.round(dist(a, b) / 8)); for (let j = 1; j <= n; j++) out.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]); }
+  return out;
+}
+function navDemo() {                   // 길이에 맞춰 걸음을 키운다 — 긴 길도 15초 남짓(8m 아래로는 줄이지 않음)
+  const step = Math.max(8, NV.total / 220), det = demoDetour();
+  let Q = demoAlong(0, step), gen = 0, hold = 0;
+  if (det) Q = Q.filter((_, j) => j * step < det.at).concat(demoLine(det.pts));
+  NV.anim = setInterval(() => {
+    if (!NV.on || NV.done) { clearInterval(NV.anim); return; }
+    if (NV.busy) return;
+    if (NV.off > 0 && ++hold % 10) return;                             // 벗어난 동안은 천천히(0.7초에 한 걸음) — '벗어난 것 같아요'를 읽을 수 있게
+    if (NV.gen !== gen) { gen = NV.gen; Q = demoAlong(NV.prog, step); }   // 다시 찾은 길로
+    const p = Q.shift();
+    if (p) navFix(p[0], p[1], 10);
+    else if (NV.pos) navFix(NV.pos[0], NV.pos[1], 10);                // 옆길 끝에 서 있기 — 벗어남이 쌓여 다시 찾는다
+  }, 70);
 }
 
 /* ── 6. 러닝 — 드로잉 런 · 차 없는 길 · 완주 뱃지 ─────────────────── */
@@ -890,7 +1121,8 @@ function detailHtml(c) {
     <div style="display:flex;gap:12px;align-items:center;margin:10px 0 4px"><div style="width:58px;height:58px;border-radius:14px;background:#eef3fb;display:grid;place-items:center;flex:none">${shapeSvg(c, 46, courseColor(c))}</div>
       <div><h3 style="margin:0">${esc(c.name)}</h3><div class="sub" style="margin:2px 0 0">${c.type === "drawing" ? "드로잉 런" : "차 없는 길"} · ${esc(c.dong || "")}에서 출발 · ${c.loop === false ? "왕복 코스" : "한 바퀴 코스"}</div></div></div>
     <div class="kv"><div><b>${km(c.length_m)}</b><span>거리</span></div><div><b>${runMin(c.length_m)}분</b><span>달리기(1km ${paceTxt()})</span></div><div><b>${t.free < 1 ? "없음" : km(t.free)}</b><span>차 없는 길</span></div></div>
-    ${factsHtml(c)}${bd ? `<p class="sub"><b style="color:#0f9d58">${esc(dayTxt(bd.at))} 완주${bd.demo ? " (시연)" : ""} — 뱃지를 받았어요.</b></p>` : ""}
+    ${factsHtml(c)}${bd ? `<p class="sub"><b style="color:#0f9d58">${esc(dayTxt(bd.at))} 완주${bd.demo ? " (시연)" : ""} — 뱃지를 받았어요.</b></p>
+      <div class="btns"><button class="btn line" id="brag">자랑 카드 만들기</button></div>` : ""}
     <div class="btns"><button class="btn" id="go">이 코스 달리기</button></div>
     <div class="btns"><button class="btn ghost" id="demo">시연: 완주한 것으로 보기</button></div>
     <p class="note">'이 코스 달리기'를 누르면 휴대폰 GPS로 달린 길을 기록해, 코스의 ${Math.round(M.run_done.cover * 100)}% 이상을 ${M.run_done.r_m}m 안으로 지나면 완주 뱃지를 드려요. 기록은 이 휴대폰 안에만 남아요.</p>`;
@@ -930,6 +1162,7 @@ function renderRun() {
   on("back", () => { R.sel = null; drawRun(true); renderRun(); });
   on("go", () => startRun(false));
   on("demo", () => startRun(true));
+  on("brag", () => showBrag(R.sel));
   on("stop", stopRun);
   placeFabs();
 }
@@ -972,17 +1205,99 @@ function demoMove(T) {                  // 시연 — 코스를 따라 달린 �
 }
 function stopTimers(T) { if (T.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(T.watch); clearInterval(T.tick); clearInterval(T.anim); }
 function stopRun() { if (R.T) stopTimers(R.T); R.T = null; drawRun(true); renderRun(); }
-function finishRun(T) { stopTimers(T); award(T.c, T.demo); }
-function award(c, demo) {
-  const bd = badges();
-  if (!bd[c.id] || (bd[c.id].demo && !demo)) bd[c.id] = {at: new Date().toISOString().slice(0, 10), demo: !!demo, km: Math.round(c.length_m / 100) / 10};
+function finishRun(T) { stopTimers(T); award(T.c, T.demo, T.demo ? 0 : Math.round((Date.now() - T.t0) / 1000)); }
+// 이 휴대폰 날짜(#56 — 예전엔 toISOString 이라 한국 시각 새벽 0~9시 완주가 전날로 적혔다)
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function award(c, demo, sec) {
+  const bd = badges(), now = Object.assign({at: today(), demo: !!demo, km: Math.round(c.length_m / 100) / 10}, sec ? {sec} : {});
+  if (!bd[c.id] || (bd[c.id].demo && !demo)) bd[c.id] = now;
   store.set(KEY_BADGE, bd); badgeCount();
   modal(`<div class="won"><div class="b">${shapeSvg(c, 72, "#0f9d58")}</div><h3 style="padding:0">${esc(c.name)} 완주!</h3>
-    <p class="sub">${demo ? "시연으로 받은 뱃지예요 — 실제로 달려 완주하면 '시연' 표시가 사라져요." : "코스를 따라 끝까지 달렸어요."}<br>'내 뱃지'에서 모아 볼 수 있어요.</p>
-    <div class="btns"><button class="btn ghost" id="mBadges">내 뱃지 보기</button><button class="btn" id="mOk">확인</button></div></div>`);
+    <p class="sub">${demo ? "시연으로 받은 뱃지예요 — 실제로 달려 완주하면 '시연' 표시가 사라져요." : `코스를 따라 끝까지 달렸어요${sec ? ` · ${mmss(sec)}` : ""}.`}<br>'내 뱃지'에서 모아 볼 수 있어요.</p>
+    <div class="btns"><button class="btn" id="mBrag">자랑 카드 만들기</button></div>
+    <div class="btns"><button class="btn ghost" id="mBadges">내 뱃지 보기</button><button class="btn ghost" id="mOk">확인</button></div></div>`);
   const back = () => { R.T = null; drawRun(true); renderRun(); };
   $("mOk").onclick = () => { closeModal(); back(); };
   $("mBadges").onclick = () => { back(); showBadges(); };
+  $("mBrag").onclick = () => { back(); showBrag(c, now); };
+}
+/* 완주 자랑 카드(#56) — 코스 그림 · 이름 · 거리 · 날짜를 그림 한 장(1080×1350)으로. 휴대폰 공유 창(사진 · 메신저)으로 보내고, 안 되면 이미지 저장.
+   코스 모양은 공개 자료(OSM 보행망으로 만든 코스) — 달린 GPS 기록 · 집 위치는 넣지 않는다. 시연 뱃지는 '시연' 도장을 찍는다 */
+const BR = {url: null, name: ""};
+const PUB = location.protocol === "https:" && !REAL ? location.host + (location.pathname.split("/html/app")[0] || "") + "/" : "";   // 공개 주소(#40)에서만 꼬리에
+const dateLong = s => { const p = String(s || "").split("-"); return p.length === 3 ? `${p[0]}년 ${+p[1]}월 ${+p[2]}일` : String(s || ""); };
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+function fitFont(g, txt, weight, size, maxW, F) { let s = size; g.font = `${weight} ${s}px ${F}`; while (g.measureText(txt).width > maxW && s > 24) { s -= 4; g.font = `${weight} ${s}px ${F}`; } }
+function bragCanvas(c, rec) {
+  return new Promise(done => {
+    const icon = new Image();
+    const draw = withIcon => {
+      const W0 = 1080, H0 = 1350, cv = document.createElement("canvas"); cv.width = W0; cv.height = H0;
+      const g = cv.getContext("2d"), F = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif';
+      const bg = g.createRadialGradient(540, 260, 40, 540, 260, 1400);                // 첫 실행 안내와 같은 밤하늘
+      bg.addColorStop(0, "#2a4d93"); bg.addColorStop(.45, "#13285a"); bg.addColorStop(1, "#0a1530");
+      g.fillStyle = bg; g.fillRect(0, 0, W0, H0);
+      let sd = [...c.id].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);   // 별 — 같은 코스는 같은 자리
+      const rnd = () => (sd = (Math.imul(sd, 1103515245) + 12345) >>> 0) / 4294967296;
+      g.fillStyle = "rgba(255,255,255,.5)";
+      for (let k = 0; k < 70; k++) { const x = rnd() * W0, y = 160 + rnd() * 720, r = rnd() * 2.2 + .6; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+      let x0 = 80;                                                                  // 머리 — 앱 아이콘 · 이름 · 완주한 날
+      if (withIcon) { g.save(); rrect(g, 80, 72, 72, 72, 18); g.clip(); g.drawImage(icon, 80, 72, 72, 72); g.restore(); x0 = 172; }
+      g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = "#fff"; g.font = `800 42px ${F}`; g.fillText("안산 밤길", x0, 108);
+      g.textAlign = "right"; g.fillStyle = "#c7d3ec"; g.font = `600 34px ${F}`; g.fillText(dateLong(rec.at), 1000, 108);
+      const P = c.path || [], TM = c.type === "drawing" && c.template && c.template.length > 2 ? c.template : null, all = TM ? P.concat(TM) : P;
+      if (P.length > 1) {                                                           // 코스 그림 — 달린 길(굵게) + 드로잉 런은 그림 틀(점선)
+        const lat0 = all.reduce((a, p) => a + p[0], 0) / all.length, cx = Math.cos(lat0 * Math.PI / 180);
+        let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+        all.forEach(p => { const X = p[1] * cx, Y = -p[0]; a0 = Math.min(a0, X); a1 = Math.max(a1, X); b0 = Math.min(b0, Y); b1 = Math.max(b1, Y); });
+        const top = rec.demo ? 250 : 200, bw = 820, bh = rec.demo ? 590 : 640, sc = Math.min(bw / Math.max(a1 - a0, 1e-9), bh / Math.max(b1 - b0, 1e-9));   // 시연 카드는 도장 자리만큼 그림을 줄인다
+        const ox = 540 - (a1 - a0) * sc / 2, oy = top + (bh - (b1 - b0) * sc) / 2, to = p => [ox + (p[1] * cx - a0) * sc, oy + (-p[0] - b0) * sc];
+        const line = (pts, close) => { g.beginPath(); pts.forEach((p, k) => { const [x, y] = to(p); if (k) g.lineTo(x, y); else g.moveTo(x, y); }); if (close) g.closePath(); };
+        g.lineJoin = g.lineCap = "round";
+        if (TM) { line(TM, true); g.fillStyle = "rgba(255,214,102,.10)"; g.fill(); g.setLineDash([14, 16]); g.strokeStyle = "rgba(255,214,102,.55)"; g.lineWidth = 4; g.stroke(); g.setLineDash([]); }
+        line(P, false); g.shadowColor = "rgba(127,224,160,.9)"; g.shadowBlur = 28; g.strokeStyle = "#7fe0a0"; g.lineWidth = 13; g.stroke();
+        g.shadowBlur = 0; g.strokeStyle = "#eafff1"; g.lineWidth = 4; g.stroke();
+        const [sx, sy] = to(c.start || P[0]); g.fillStyle = "#ffd666"; g.beginPath(); g.arc(sx, sy, 14, 0, 7); g.fill(); g.strokeStyle = "#0a1530"; g.lineWidth = 4; g.stroke();
+      }
+      g.textAlign = "center"; g.fillStyle = "#fff"; fitFont(g, `${c.name} 완주!`, 800, 88, 940, F); g.fillText(`${c.name} 완주!`, 540, 935);
+      g.fillStyle = "#c7d3ec"; fitFont(g, `${c.type === "drawing" ? "드로잉 런" : "차 없는 길"}${c.dong ? ` · ${c.dong}에서 출발` : ""}`, 600, 34, 940, F);
+      g.fillText(`${c.type === "drawing" ? "드로잉 런" : "차 없는 길"}${c.dong ? ` · ${c.dong}에서 출발` : ""}`, 540, 1000);
+      const bd = badges(), got = COURSES.filter(x => bd[x.id]).length;              // 숫자 세 칸
+      [[km(c.length_m), "거리"], [rec.demo ? "시연" : rec.sec ? mmss(rec.sec) : "완주", rec.demo || !rec.sec ? "기록" : "걸린 시간"], [`${got}/${COURSES.length}`, "모은 뱃지"]].forEach(([v, l], k) => {
+        const x = 80 + k * 313; rrect(g, x, 1060, 293, 150, 26); g.fillStyle = "rgba(255,255,255,.09)"; g.fill();
+        g.fillStyle = "#fff"; g.font = `800 56px ${F}`; g.fillText(v, x + 146, 1118); g.fillStyle = "#9fb0cf"; g.font = `600 28px ${F}`; g.fillText(l, x + 146, 1176);
+      });
+      const foot = `${REAL ? "내부 시연판" : "시연판"} · 안산시 공식 서비스 아님${PUB ? ` · ${PUB}` : ""}`;
+      g.fillStyle = "#7f90b0"; fitFont(g, foot, 500, 26, 940, F); g.fillText(foot, 540, 1282);
+      if (rec.demo) {                                                               // 시연 표시 — 머리 아래 띠(그림과 겹치지 않게)
+        rrect(g, 230, 160, 620, 64, 32); g.fillStyle = "rgba(255,214,102,.14)"; g.fill(); g.strokeStyle = "#ffd666"; g.lineWidth = 4; g.stroke();
+        g.fillStyle = "#ffd666"; g.font = `800 32px ${F}`; g.fillText("시연 · 실제로 달린 기록이 아니에요", 540, 193);
+      }
+      done(cv);
+    };
+    icon.onload = () => draw(true); icon.onerror = () => draw(false);
+    icon.src = "icons/icon-192.png";
+  });
+}
+function showBrag(c, rec) {
+  rec = rec || badges()[c.id]; if (!rec) return;
+  modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>자랑 카드</h3>
+    <div class="bragbox" id="bragBox"><span><span class="spin"></span>카드를 만드는 중…</span></div>
+    <div class="btns"><button class="btn" id="cShare" hidden>공유하기</button><button class="btn" id="cSave" disabled>이미지 저장</button></div>
+    <p class="note">카드에는 코스 그림 · 이름 · 거리 · 날짜만 들어가요. 달린 GPS 기록 · 집 위치는 넣지 않아요.${rec.demo ? " 시연으로 받은 뱃지라 카드에 '시연' 표시가 들어가요." : ""} 그림을 길게 눌러 저장해도 돼요.</p>`);
+  bragCanvas(c, rec).then(cv => cv.toBlob(b => {
+    if (!b || !$("bragBox")) return;                                     // 그사이 창을 닫았으면 그만
+    if (BR.url) URL.revokeObjectURL(BR.url);
+    BR.url = URL.createObjectURL(b); BR.name = `안산밤길_${c.name}_${rec.at}.png`;
+    $("bragBox").innerHTML = `<img src="${BR.url}" alt="${esc(c.name)} 완주 자랑 카드">`;
+    const file = new File([b], BR.name, {type: "image/png"}), sh = $("cShare"), sv = $("cSave");
+    if (navigator.canShare && navigator.canShare({files: [file]})) {
+      sh.hidden = false; sv.classList.add("ghost");
+      sh.onclick = () => navigator.share({files: [file], title: `${c.name} 완주`, text: `안산 밤길 · ${c.name} 완주!`}).catch(() => {});
+    }
+    sv.disabled = false;
+    sv.onclick = () => { const a = document.createElement("a"); a.href = BR.url; a.download = BR.name; document.body.appendChild(a); a.click(); a.remove(); toast("이미지를 저장했어요 · 사진 · 다운로드 폴더를 보세요", 3000); };
+  }, "image/png"));
 }
 function badgeCount() { const bd = badges(); $("badgeCount").textContent = COURSES.length ? `${COURSES.filter(c => bd[c.id]).length}/${COURSES.length}` : ""; }
 
@@ -998,7 +1313,7 @@ function showBadges() {
   modal(`<button class="x" id="mX" aria-label="닫기">×</button><h3>내 뱃지 · ${list.filter(c => bd[c.id]).length}/${list.length}</h3>
     ${list.length ? `<div class="badges">${list.map(c => `<div class="badge ${bd[c.id] ? "" : "off"}" data-id="${esc(c.id)}"><div class="b">${shapeSvg(c, 40, bd[c.id] ? "#0f9d58" : "#16325c")}</div>${esc(c.name)}<small>${
       bd[c.id] ? esc(dayTxt(bd[c.id].at)) + (bd[c.id].demo ? " · 시연" : "") : km(c.length_m)}</small></div>`).join("")}</div>` : "<p class='sub'>러닝 코스 자료가 아직 없어요.</p>"}
-    <p class="note">뱃지는 이 브라우저에만 저장돼요. 뱃지를 누르면 그 코스로 가요.</p>`);
+    <p class="note">뱃지는 이 브라우저에만 저장돼요. 뱃지를 누르면 그 코스로 가요 — 완주한 코스는 거기서 자랑 카드를 만들 수 있어요.</p>`);
   $("modalBody").querySelectorAll(".badge").forEach(el => {
     el.onclick = () => { closeModal(); const c = COURSES.find(x => x.id === el.dataset.id); if (!c) return; R.tab = c.type; setMode("run"); selectCourse(c.id); };
   });
@@ -1009,9 +1324,12 @@ function showGuide() {
     <p><b>밤길</b> — 지도를 누르거나 역 · 동을 검색해 출발 · 도착을 정하면 길을 세 가지로 보여 드려요. <b>빠른 길</b>은 가장 짧은 길,
       <b>추천 경로</b>는 조금만 더 걸어 사람이 드문 구간을 줄인 길, <b>사람 많은 길 우선</b>은 더 걷더라도 사람이 드문 구간이 가장 적은 길이에요.
       요일 · 시각에 따라 길이 달라져요. 길 색이 진할수록 그 시각에 사람이 많이 다니는 길이에요.</p>
+    <p><b>안내 시작</b> — 길을 고른 뒤 '이 길로 안내 시작'을 누르면 내 위치를 따라가며 남은 거리 · 도착 예정 시각을 보여 주고, 사람 드문 구간이 가까워지면 미리 알려 드려요.
+      길을 벗어나면 지금 위치에서 같은 기준으로 다시 찾아요. 위치는 이 휴대폰 안에서만 써요. '시연으로 보기'는 GPS 없이 움직임을 흉내 내요.</p>
     <p><b>막차, 어디서 내릴까</b> — 집을 정하고 타는 버스를 고르면, 그 버스의 집 근처 정류장 중 어디서 내려야 집까지 사람이 다니는 길로 가는지 알려 드려요.</p>
     <p><b>러닝</b> — 출발 · 도착을 정하면 차가 다니지 않는 길 위주로 달리기 좋은 길을 찾아 드려요. 몇 분 달릴지 고르면 코스 세 개도 추천해 드려요(지금 시간에 맞는 코스 · 드로잉 런 · 차 없는 길).
-      달린 길이 지도에 그림이 되는 '드로잉 런' ${nd}개와 '차 없는 길' 코스가 있고, 완주하면 뱃지를 드려요.</p>
+      달린 길이 지도에 그림이 되는 '드로잉 런' ${nd}개와 '차 없는 길' 코스가 있고, 완주하면 뱃지를 드려요.
+      완주하면 코스 그림이 들어간 <b>자랑 카드</b>를 만들어 사진으로 저장하거나 메신저로 보낼 수 있어요(GPS 기록 · 집 위치는 넣지 않아요).</p>
     <p>이 앱은 사람이 다니는 길과 문 연 가게를 기준으로 길을 고를 뿐, 범죄가 나는 곳인지는 알려 주지 않아요.</p>
     <p class="note">${REAL ? `내부 시연판이에요 — 사람이 다니는 정도는 통신 유동인구 실데이터(${esc(monthsTxt())})예요. ${CARD ? "문 연 가게는 카드 결제 실데이터로 본 평소 영업이에요." : "가게 영업 여부는 확인하지 못했어요."}`
                             : "시연판이에요 — 사람이 다니는 정도와 길 계산에 쓴 가게 영업은 가상 데이터예요. 실제 운영 판에서는 이 값을 안산시 민간데이터(통신 유동인구 · 카드 결제)로 계산하도록 만들었어요. 지도에 보이는 가게는 실제 가게(상가정보 · 인허가로 확인)지만 영업 시간은 몰라요."}</p>`);
@@ -1093,6 +1411,7 @@ function pick(h) {
   qres.classList.remove("on"); q.value = h.t; q.blur();
   if (h.course) { const c = COURSES.find(x => x.id === h.course); R.tab = c.type; setMode("run"); selectCourse(c.id); return; }
   map.setView([h.lat, h.lng], h.k === "동" ? 15 : 17);
+  if (S.mode === "walk" && NV.on) { NV.follow = false; navUpd(); return; }   // 길 안내 중(#56) — 지도만 옮긴다
   if (S.mode === "run" && (R.T || R.sel)) return;
   if (S.mode === "walk" && BS.on) { if (BS.wantHome) setBusHome(snap(h.lat, h.lng).i); return; }   // 막차(#47) — 검색은 집 고르기에만
   askPoint(snap(h.lat, h.lng).i, h.t, h.s || "", [h.lat, h.lng]);      // 지도 누름과 같은 고르기 창(#42) — 칸을 먼저 골랐으면 바로 그 칸으로
@@ -1101,6 +1420,7 @@ document.addEventListener("click", e => { if (!$("search").contains(e.target)) q
 
 /* ── 8. 모드 · 시트 ─────────────────────────────────────────── */
 function setMode(m) {
+  if (NV.on && m !== "walk") { navHalt(); NV.on = NV.busy = false; NV.passL = NV.meM = null; drawWalk(); toast("길 안내를 끝냈어요", 2000); }   // 러닝으로 가면 안내를 끝낸다(#56)
   S.mode = m;
   document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
   document.querySelectorAll("#tabbar [data-tab2]").forEach(b => b.classList.toggle("on", b.dataset.tab2 === m));
@@ -1157,5 +1477,6 @@ addEventListener("offline", () => toast("인터넷이 끊겼어요 · 지도 바
 // 점검용(헤드리스 브라우저 시험) — 화면 동작과 같은 함수
 window.APP = {frontier, choose, snap, dijkstra, stats, when, slotOf, setPoint, setMode, selectCourse, startRun, W, R, M, ll, COURSES,
               map, setBase, LY, accOn, cstats, nightSlot, goHome, showOpenShops, gradeOf, askPoint, placeName, RR, runBad, setRunPoint,
-              BS, BUS, openBus, setBusHome, busCompute, closeBus};   // 점검 · 화면 예시 캡처용(#25 · #26 · #31)
+              BS, BUS, openBus, setBusHome, busCompute, closeBus,
+              NV, navStart, navStop, navFix, showBrag, bragCanvas, award};   // 점검 · 화면 예시 캡처용(#25 · #26 · #31 · #56)
 })();

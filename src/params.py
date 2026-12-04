@@ -520,6 +520,20 @@ APP_ROUTE_OPTIONS = reg(
     source="화면 규칙 · DETOUR · 사용자 검토 #28",
 )
 
+APP_NAV = reg(
+    "APP_NAV", scope="proto",
+    value={"off_m": 40, "off_n": 3, "arrive_m": 30, "ahead_m": 200, "min_run_m": 20, "acc_max_m": 60, "reroute_gap_s": 15, "win_m": 300},
+    grade="C",
+    basis="근거 없음(화면 규칙, #56). 밤길 '안내 시작'(따라 걷기) — 휴대폰 위치를 고른 길 위에 맞춰 남은 거리 · 시간 · 도착 예정 시각을 보인다. "
+          "위치를 길에 맞출 때는 지난 자리 앞뒤 win_m 안에서 먼저 찾는다(길이 스스로 가까이 지나가는 곳에서 앞뒤로 튀지 않게 — 거기서 off_m 안에 없으면 길 전체). "
+          "위치가 길에서 off_m 넘게 떨어진 채로 off_n 번 연달아 오면 지금 위치에서 같은 카드(추천 경로 등) · 같은 시간대로 길을 다시 찾는다(reroute_gap_s 초 안에는 한 번만, "
+          "첫 위치가 길에서 멀면 바로). 도착까지 arrive_m 안이면 도착으로 본다. 앞 ahead_m 안에서 '사람 드문 구간'(min_run_m 이상 이어지는 곳)이 시작되면 미리 알린다. "
+          "위치 오차가 acc_max_m 보다 크면 벗어남 판정에 쓰지 않는다. 도심 GPS 오차(수십 m)와 길 건너편 보도를 감안한 임시값 — RUN_DONE(r_m 30m)과 같은 가정. "
+          "위치는 휴대폰 밖으로 보내지 않는다",
+    source="미인용 · RUN_DONE 과 같은 GPS 오차 가정",
+    replace="시범 운영에서 실제 따라 걷기 기록(벗어남 오판 · 늦은 재탐색 · 도착 판정)으로 맞추면 B",
+)
+
 RUN_ROUTE_OPTIONS = reg(
     "RUN_ROUTE_OPTIONS", scope="proto", value={"fast": 0.0, "rec": 0.2, "carfree": 0.4}, grade="X",
     basis="러닝 길찾기(#43, 사용자 요청 — 밤길처럼 출발 · 도착을 정하면 달리기 좋은 길을 먼저 안내하고 추천 코스는 그다음)의 세 카드. 밤길(APP_ROUTE_OPTIONS)과 같은 규칙 — "
